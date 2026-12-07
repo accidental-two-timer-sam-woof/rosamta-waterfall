@@ -1,0 +1,24 @@
+flowchart TD
+    START([開始載入與值解析]) --> L1["Layout::config_dir 決定設定目錄<br/>載入 local.toml（不存在則為空）"]
+    L1 --> L2["Layout::new 解析來源目錄並驗證三目錄互不重疊"]
+    L2 --> L3["ConfigLoader::load<br/>經 FsObserve（唯讀、上限 4 MiB）讀取 manifest.toml、<br/>profile.toml、modules/*.toml（UTF-8 / 去 BOM / LF）"]
+    L3 --> L4{"語法、鍵名與規則 id 檢查<br/>（對照 config::schema）"}
+    L4 -->|重複輸出 / 表格 / 規則 id| DUP["截斷至錯誤行前重解析<br/>定位所有重複位置（FR-MAN-004）<br/>記錄 config.duplicate 或 profile.duplicate-rule-id"]
+    L4 -->|未知鍵或語法錯| ERR1["記錄檔案、行號與可用鍵清單<br/>（FR-MAN-029），標記 is_complete=false"]
+    L4 -->|通過| MERGE["合併內建模組 / 內建輸出<br/>與 [builtin.*] 屬性覆寫、removed 標記"]
+    DUP --> MERGE
+    ERR1 --> MERGE
+
+    MERGE --> RES["ValueResolver::resolve<br/>依 4 層收集賦值（與檔名 / 順序無關）"]
+    subgraph LAYERS["四層覆寫優先順序（高層取代低層）"]
+        direction LR
+        B1["Layer 1<br/>內建模組預設值"] --> B2["Layer 2<br/>使用者模組 [values.*]"]
+        B2 --> B3["Layer 3<br/>符合主機/標籤之 ProfileRule"]
+        B3 --> B4["Layer 4<br/>本機設定 local.toml"]
+    end
+    RES --> LAYERS
+    LAYERS --> CHK{"同層級是否有多個來源<br/>設定同一欄位？"}
+    CHK -->|是| CONF["記錄 values.duplicate（列出所有來源）<br/>該欄位標記為 conflicted"]
+    CHK -->|否| PICK["取最高層級之 RawValue<br/>並封裝於 Resolved（含 RuleId 與 overridden 鏈）"]
+    CONF --> OUT(["產出 EffectiveConfig + ResolvedValues<br/>交由 PreflightChecker 檢查型別"])
+    PICK --> OUT

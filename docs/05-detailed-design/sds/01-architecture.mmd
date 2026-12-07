@@ -1,0 +1,56 @@
+flowchart TB
+    subgraph External["外部環境與信任邊界（Trust Boundaries）"]
+        USER(["使用者 / 腳本 / AI 助理<br/>CLI / stdin 禁用 / stdout / stderr"])
+        REMOTE[("遠端 Git Repo<br/>僅 HTTPS / SSH，禁內嵌密碼<br/>僅 init 連線")]
+        subgraph HOME["使用者 Home 目錄（DC-002 寫入邊界）"]
+            SRC["來源目錄<br/>manifest.toml / profile.toml<br/>modules/ / templates/ / files/"]
+            CFG["設定目錄（0700 / 私有 DACL）<br/>local.toml"]
+            STATE["狀態目錄（0700 / 私有 DACL）<br/>state.json / lock / txn/ / backups/"]
+            TARGETS["目標設定檔（一般檔案）<br/>終端機 / 編輯器 / Shell / tmux"]
+        end
+    end
+
+    subgraph Workspace["rosamta Cargo Workspace（單一靜態執行檔）"]
+        BIN["C1: rosamta 執行檔<br/>cli / args / run / output / term<br/>（clap、similar、serde_json）"]
+
+        subgraph CORE["rosamta-core（純邏輯函式庫，禁用 std::fs / std::net / std::process / std::env / stdin）"]
+            direction TB
+            subgraph L3["Layer 3 子指令服務（Facade / Use-Case）"]
+                C6A["C6: ApplyService（實作 ApplyUseCase）"]
+                C7["C7: ManifestService / QueryService"]
+                C8["C8: InitializationService"]
+            end
+            subgraph L2["Layer 2 流程與交易控制"]
+                C5["C5: Planner / PreflightChecker"]
+                C6B["C6: Executor / RecoveryManager / TempJournal"]
+            end
+            subgraph L1["Layer 1 領域資料與引擎"]
+                C2["C2: ConfigLoader / TomlEditor"]
+                C3["C3: ValueResolver / Profile"]
+                C4["C4: TemplateEngine / SourceLoader"]
+                C6C["C6: StateStore"]
+            end
+            subgraph L0["Layer 0 基礎型別與 Port 介面"]
+                BASE["C2: diag / name / host / path / layout"]
+                PORTS["C9: ports（FsObserve / FsLockProbe / FsLockAcquire / FsMutate<br/>InstanceToken / WriteLock / BoundFs / GitClient / RepoUrl / SyncHook）"]
+            end
+        end
+
+        PLAT["C9: rosamta-platform<br/>unix(rustix) / windows(windows-sys)<br/>host / git（實作 Layer 0 Ports）"]
+        TEST["rosamta-testkit（僅 dev-dependency）<br/>FaultFs / RecordingFs / TestSyncHook"]
+    end
+
+    USER <--> BIN
+    BIN --> C6A
+    BIN --> C7
+    BIN --> C8
+    BIN --> PLAT
+    C8 -.->|透過 ApplyUseCase| C6A
+    L3 --> L2
+    L2 --> L1
+    L1 --> L0
+    PLAT -- "依賴反轉（實作 Layer 0 Ports）" --> PORTS
+    TEST -.->|裝飾與測試注入| PORTS
+    TEST -.-> PLAT
+    PLAT <-->|綁定走訪與原子操作| HOME
+    PLAT -.->|僅 init 呼叫強化版 git| REMOTE
