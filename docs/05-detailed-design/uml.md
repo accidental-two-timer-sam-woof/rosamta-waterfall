@@ -14,7 +14,7 @@ flowchart TB
     testkit["rosamta-testkit<br/>FaultFs、RecordingFs（只作 dev-dependency）"]
     rustix(["rustix"])
     winsys(["windows-sys"])
-    libs(["toml_edit、minijinja、serde、serde_json、sha2"])
+    libs(["toml_edit、minijinja、serde、serde_json、sha2、crc32fast"])
     binlibs(["clap、similar、serde、serde_json"])
 
     bin --> platform
@@ -43,6 +43,7 @@ flowchart TB
     subgraph L2["第 2 層：流程"]
         plan["plan"]
         preflight["preflight"]
+        journal["journal<br/>TempJournal"]
         recovery["recovery"]
         exec["exec"]
     end
@@ -70,6 +71,7 @@ flowchart TB
     preflight -.-> plan
     exec -.-> plan
     exec -.-> recovery
+    recovery -.-> journal
     resolve -.-> config
     template -.-> config
     diag -.-> name
@@ -304,7 +306,7 @@ classDiagram
 
 ## 5. 詳細類別圖 D3：設定載入與管理
 
-對應 §4.3、§4.7、§4.8。`WriteLock` 只能由 core 的 `WriteLock::acquire` 建立，`ManifestService` 的每個方法都要求它，再以 `bind` 取得 `BoundFs` 寫入。`ConfigLoader` 只持有唯讀的 `FsObserve`。`StateStore`、`WriteLock`、`BoundFs`、`SyncHook` 與檔案系統的 trait 在 §4.10、§4.11 定義（D5）。
+對應 §4.3、§4.7、§4.8。`WriteLock` 只能由 core 的 `WriteLock::acquire` 建立，`ManifestService` 的每個方法都要求它，再以 `bind` 取得 `BoundFs` 寫入。`ConfigLoader` 只持有唯讀的 `FsObserve`。`ManifestService` 的暫存檔都由 `TempJournal` 發行（§4.13）。`StateStore`、`WriteLock`、`BoundFs`、`SyncHook` 與檔案系統的 trait 在 §4.10、§4.11 定義（D5）。
 
 ```mermaid
 classDiagram
@@ -371,6 +373,7 @@ classDiagram
     class StateStore
     class WriteLock
     class BoundFs
+    class TempJournal
 
     ConfigLoader ..> Layout
     ConfigLoader ..> FsObserve : 讀取
@@ -385,6 +388,7 @@ classDiagram
     ManifestService ..> StateStore : 停止管理
     ManifestService ..> FsMutate : 持有
     ManifestService ..> BoundFs : 建立、取代
+    ManifestService ..> TempJournal : 取得暫存檔
     WriteLock ..> BoundFs : bind
     FsMutate --|> FsObserve
     ManifestService ..> SyncHook
@@ -462,7 +466,7 @@ classDiagram
 
 ## 7. 詳細類別圖 D5：檔案系統與狀態
 
-對應 §4.10、§4.11。檔案系統依使用者分成四個 trait。`FsMutate` 的每個寫入方法都要求 `BindProof`，它只能由 `WriteLock::bind` 建立；`WriteLock` 只由 core 的 `acquire` 建立，`acquire` 呼叫 `FsLockAcquire::lock_exclusive` 準備狀態目錄並取得鎖定，被共享鎖定擋住時最多重試 500 ms。`FsLockProbe` 探測到 `Free` 時帶回 `SharedGuard`，持有到掃描 `txn/` 結束（§6.7）。`bind` 核對實作的 `InstanceToken` 與取得鎖定時的相同。綁定的操作分成 `prepare`、`execute`、`confirm` 三次呼叫，同步點落在呼叫之間（E1）。
+對應 §4.10、§4.11。檔案系統依使用者分成四個 trait。`StagedTemp` 只由 `TempJournal::stage` 建立（D6），名稱已登記在 journal。`FsMutate` 的每個寫入方法都要求 `BindProof`，它只能由 `WriteLock::bind` 建立；`WriteLock` 只由 core 的 `acquire` 建立，`acquire` 呼叫 `FsLockAcquire::lock_exclusive` 準備狀態目錄並取得鎖定，被共享鎖定擋住時最多重試 500 ms。`FsLockProbe` 探測到 `Free` 時帶回 `SharedGuard`，持有到掃描 `txn/` 結束（§6.7）。`bind` 核對實作的 `InstanceToken` 與取得鎖定時的相同。綁定的操作分成 `prepare`、`execute`、`confirm` 三次呼叫，同步點落在呼叫之間（E1）。
 
 ```mermaid
 classDiagram
@@ -512,6 +516,9 @@ classDiagram
     }
     class BindProof {
         -_bound PhantomData
+    }
+    class StagedTemp {
+        +at() HomePath
     }
     class WriteLock {
         -instance_id NonZeroU64
@@ -599,7 +606,7 @@ classDiagram
     }
     class StateStore {
         +load() StateLoadResult
-        +commit(bound, base, new, temp) Result~LoadedState~
+        +commit(bound, base, new, temp StagedTemp) Result~LoadedState~
     }
     class StateLoadResult {
         <<enumeration>>
@@ -648,6 +655,7 @@ classDiagram
     Prepared ..> Executed : 產生
     Executed ..> OpOutcome : 產生
     FsOp ..> TreeListing : RemoveTree 依清單刪除
+    FsOp ..> StagedTemp : 建立、取代、刪除的暫存檔
     WriteLock ..> FsLockAcquire : acquire
     WriteLock ..> BoundFs : bind 建立
     BoundFs *-- BindProof
@@ -669,7 +677,7 @@ classDiagram
 
 ## 8. 詳細類別圖 D6：規劃、執行與回復
 
-對應 §4.12–§4.15，細化 03 的 C3 與 C4 的套用部分。`DesiredContent` 只由 `Planner` 建立，`ApprovedPlan` 只由 `ApplyService` 在預檢與模式檢查通過後建立；`Executor` 只接收 `ApprovedPlan`，只寫入 `DesiredContent` 的位元組。`Planner` 只持有 `FsObserve`；`Executor` 以 `WriteLock::bind` 取得 `BoundFs`，交給 `RecoveryManager` 與 `StateStore`。
+對應 §4.12–§4.15，細化 03 的 C3 與 C4 的套用部分。`DesiredContent` 只由 `Planner` 建立，`ApprovedPlan` 只由 `ApplyService` 在預檢與模式檢查通過後建立；`Executor` 只接收 `ApprovedPlan`，只寫入 `DesiredContent` 的位元組。`Planner` 只持有 `FsObserve`；`Executor` 以 `WriteLock::bind` 取得 `BoundFs`，交給 `RecoveryManager` 與 `StateStore`。`RecoveryManager::temp_name` 委派給它持有的 `TempJournal`，`StagedTemp` 只由 `TempJournal` 發行。
 
 ```mermaid
 classDiagram
@@ -746,7 +754,7 @@ classDiagram
     }
     class RecoveryManager {
         +begin(bound, layout, sync, started_at, state)$ Result~Self, FsError~
-        +temp_name(at) Result~HomePath~
+        +temp_name(at) Result~StagedTemp~
         +capture(expect, content) Result~SnapshotId~
         +record(done)
         +rollback(diags) RecoveryReport
@@ -771,6 +779,12 @@ classDiagram
         +failures Vec~RecoveryFailure~
         +state StateRecovery
     }
+    class TempJournal {
+        +open(bound, state_dir, op_id)$ Result~TempJournal~
+        +stage(target) Result~StagedTemp~
+        +finish(diags)
+    }
+    class StagedTemp
     class StateStore
     class FsObserve {
         <<interface>>
@@ -811,6 +825,9 @@ classDiagram
     RecoveryManager ..> BoundFs
     RecoveryManager ..> FsLockProbe : report_stale
     RecoveryManager ..> RecoveryReport : 產生
+    RecoveryManager *-- TempJournal : 本批的 journal
+    TempJournal ..> StagedTemp : 唯一的發行者
+    TempJournal ..> BoundFs : raw_temp_name、append_line
     ApplyReport *-- "0..*" ItemResult
     ApplyReport *-- "0..1" RecoveryReport
 ```
@@ -855,12 +872,14 @@ classDiagram
     }
     class WriteLock
     class BoundFs
+    class TempJournal
 
     InitializationService ..> InitializationRequest
     InitializationService ..> InitializationResult : 產生
     InitializationService ..> GitClient : clone
     InitializationService ..> FsMutate : 持有
     InitializationService ..> BoundFs : 暫存目錄、移入、本機設定
+    InitializationService ..> TempJournal : manifest、本機設定的暫存檔
     InitializationService ..> ConfigLoader : 讀取本機設定
     InitializationService ..> TomlEditor : 合併本機設定
     InitializationService ..> Layout
@@ -878,11 +897,15 @@ classDiagram
 sequenceDiagram
     participant E as Executor
     participant R as RecoveryManager
+    participant J as TempJournal
     participant F as BoundFs
     participant H as SyncHook
     E->>R: temp_name(target)
-    R->>F: append_line(journal)
-    R-->>E: 暫存檔名稱
+    R->>J: stage(target)
+    J->>F: raw_temp_name(target)
+    J->>F: append_line(journal)
+    J-->>R: StagedTemp
+    R-->>E: StagedTemp
     E->>R: capture(observation, true)
     R->>F: prepare(Capture)
     F-->>R: Prepared（已核對父目錄與目標）

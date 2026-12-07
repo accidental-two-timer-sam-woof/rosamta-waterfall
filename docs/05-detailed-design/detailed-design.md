@@ -164,7 +164,7 @@ USE-003 要求的四項內容中，範本路徑、行號與原因或欄位名稱
 | crate | 種類 | 內容 | 依賴的 workspace crate | 外部 crate |
 | --- | --- | --- | --- | --- |
 | `rosamta` | 執行檔 | 命令列介面（§9）。啟動時收集主機資訊，建立 platform 的實作，交給 core 的服務 | core、platform | clap、similar、serde、serde_json（§9.10） |
-| `rosamta-core` | 函式庫 | 03 的全部服務與資料型別；檔案系統的四個 trait（`FsObserve`、`FsLockProbe`、`FsLockAcquire`、`FsMutate`）與 `GitClient` trait | 無 | toml_edit、minijinja、serde、serde_json、sha2 |
+| `rosamta-core` | 函式庫 | 03 的全部服務與資料型別；檔案系統的四個 trait（`FsObserve`、`FsLockProbe`、`FsLockAcquire`、`FsMutate`）與 `GitClient` trait | 無 | toml_edit、minijinja、serde、serde_json、sha2、crc32fast |
 | `rosamta-platform` | 函式庫 | 檔案系統 trait 的 Unix 與 Windows 實作、`GitClient` 的實作（呼叫 `git` 執行檔），以及主機資訊的收集 | core | rustix（Unix）、windows-sys（Windows） |
 | `rosamta-testkit` | 函式庫，只作 dev-dependency | 可注入故障的檔案系統實作 `FaultFs`、記錄呼叫的 `RecordingFs`、在同步點執行注入的 `SyncHook`、建立測試用 home 的工具（§8） | core、platform | — |
 
@@ -191,7 +191,7 @@ core 的 module 分成四層。依賴只能指向較低的層，或下表「可�
 | 0 | `name` | — | 有格式限制的名稱與 `FieldRef`（§4.1），以及權限位元 `Permissions`（§5.4） | — |
 | 0 | `host` | `HostContext`、`Platform` | 主機資訊與環境變數的快照 | — |
 | 0 | `path` | 目標路徑的型別 | `~` 與環境變數的展開、home 內的相對路徑、路徑比較（§6） | `host` |
-| 0 | `ports` | `FileSystem`、`FileInspection` | 檔案系統的四個 trait：唯讀的 `FsObserve`、探測鎖定的 `FsLockProbe`、取得鎖定的 `FsLockAcquire`、寫入的 `FsMutate`（§4.10），以及它們使用的檔案身分、類型、內容指紋與目錄 handle；鎖定 `WriteLock`、實例編號 `InstanceToken`、綁定 `BoundFs` 與 `BindProof`；`GitClient` trait（§4.16）；測試接縫 `SyncHook` trait（§8.2） | `diag`、`path` |
+| 0 | `ports` | `FileSystem`、`FileInspection` | 檔案系統的四個 trait：唯讀的 `FsObserve`、探測鎖定的 `FsLockProbe`、取得鎖定的 `FsLockAcquire`、寫入的 `FsMutate`（§4.10），以及它們使用的檔案身分、類型、內容指紋與目錄 handle；鎖定 `WriteLock`、實例編號 `InstanceToken`、綁定 `BoundFs` 與 `BindProof`；已登記的暫存檔名稱 `StagedTemp`；`GitClient` trait（§4.16）；測試接縫 `SyncHook` trait（§8.2） | `diag`、`path` |
 | 0 | `layout` | `Layout` | 程式使用的位置（§5.1）與保留位置（§5.2） | `diag`、`host`、`path` |
 | 1 資料 | `config` | `ConfigLoader`、`EffectiveConfig`、`Manifest`、`OutputDefinition`、`ModuleDecl`、`FieldDecl`、`Assignment`、`Profile`、`ProfileRule`、`LocalSettings`、`TemplateRef` | 讀取四種設定檔與內建資源，合併內建輸出與覆寫（§5.3–§5.9） | 第 0 層 |
 | 1 | `docedit` | `TomlEditor` | 保留格式的 TOML 編輯（§5.3） | `diag` |
@@ -200,12 +200,13 @@ core 的 module 分成四層。依賴只能指向較低的層，或下表「可�
 | 1 | `state` | `StateStore`、`StateFile`、`ManagedOutputRecord`、`ComparisonMetadata`、`StateLoadResult` | 狀態檔的格式、載入與原子提交（§5.10） | 第 0 層 |
 | 2 流程 | `plan` | `Planner`、`ApplyPlan`、`PlanItem` | 計畫與比較基準的判定（§5.11） | 第 0 層、`config`、`resolve`、`template`、`state` |
 | 2 | `preflight` | `PreflightChecker`、`AnalysisContext` | 整批預檢 | 第 0 層、`config`、`resolve`、`template`、`state`、`plan` |
-| 2 | `recovery` | `RecoveryManager`、`RecoveryReport` | 回復快照的保存與還原 | 第 0 層、`state` |
+| 2 | `journal` | `TempJournal` | 暫存檔的登記與清理，`StagedTemp` 唯一的發行者（§4.13、§6.5） | 第 0 層 |
+| 2 | `recovery` | `RecoveryManager`、`RecoveryReport` | 回復快照的保存與還原 | 第 0 層、`state`、`journal` |
 | 2 | `exec` | `Executor`、`ApplyReport`、`ItemResult` | 執行計畫、製作接管備份（§5.12） | 第 0 層、`state`、`plan`、`recovery` |
 | 3 子指令 | `apply` | `ApplyService`、`ApplyUseCase`、`ApplyRequest` | 預覽、摘要與套用的流程 | 第 0 層、`config`、`resolve`、`template`、`state`、第 2 層 |
-| 3 | `manage` | `ManifestService`、`AddRequest`、`OutputPropertyPatch`、`OperationResult` | 納入、修改屬性、停止管理（§5.13） | 第 0 層、`config`、`docedit`、`state` |
+| 3 | `manage` | `ManifestService`、`AddRequest`、`OutputPropertyPatch`、`OperationResult` | 納入、修改屬性、停止管理（§5.13） | 第 0 層、`config`、`docedit`、`state`、`journal` |
 | 3 | `query` | `QueryService`、`OutputSummary`、`OutputListing`、`OutputDescription`、`ResolvedValueDescription` | 引用、輸出與欄位值的查詢 | 第 0 層、`config`、`resolve`、`template` |
-| 3 | `init` | `InitializationService`、`InitializationRequest`、`InitializationResult` | 初始化 | 第 0 層、`config`、`docedit`、`apply`（只用 `ApplyUseCase`） |
+| 3 | `init` | `InitializationService`、`InitializationRequest`、`InitializationResult` | 初始化 | 第 0 層、`config`、`docedit`、`journal`、`apply`（只用 `ApplyUseCase`） |
 
 03 C4 的服務關係在 module 層級細化如下：
 
@@ -214,6 +215,7 @@ core 的 module 分成四層。依賴只能指向較低的層，或下表「可�
 - `QueryService` 使用 `template` 的靜態引用回答引用查詢。這項依賴對應 03 C4 的來源載入及 04 §2 的範本引用查詢。
 - `ManifestService` 使用 `config` 取得內建輸出的名稱，使用 `docedit` 修改設定檔。C4 只畫出 `StateStore` 與 `FileSystem`。
 - `GitClient` 與檔案系統的 trait 一樣放在第 0 層的 `ports`：platform 實作它，而 platform 不應依賴第 3 層的 `init`。
+- `StagedTemp` 定義在 `ports`，因為第 1 層的 `StateStore::commit` 也要接收它；建構函式是 `pub(crate)`，只有第 2 層的 `journal` 呼叫（§11.3）。套用、管理與初始化的暫存檔都經由 `TempJournal` 登記，`apply` 永遠不修改來源目錄的不變量不受影響：`TempJournal` 只記錄與刪除暫存檔，不重做任何高層的操作。
 - `init` 只經由 `apply` 的 `ApplyUseCase` trait 呼叫套用，不依賴具體的 `ApplyService`（§4.15、§4.16）。
 - 摘要（FR-QRY-005）是 `ApplyService` 的一種模式，不屬於 `QueryService`，因為它與預覽共用 `Planner`（§1.2）。
 
@@ -263,7 +265,7 @@ core 的 module 分成四層。依賴只能指向較低的層，或下表「可�
 | C4 `Planner.targets` 與 `Planner.plan` | `TargetSet` 只含路徑資訊；`PlanInput` 提供已核對的規劃輸入 | 目標碰撞須在渲染前檢查（§4.6） |
 | C4 `FileSystem` | 拆成 `FsObserve`、`FsLockProbe`、`FsLockAcquire`、`FsMutate` 四個 trait | 唯讀的服務只拿到 `FsObserve`，編譯期就呼叫不到寫入與鎖定的方法（§4.10） |
 | C4 的 `FileSystem.prepare`、`Prepared.execute`、`Executed.confirm` | `FsMutate::prepare` 接收 `BindProof` 及具體的 `FsOp`；`confirm` 回傳 `OpOutcome` | 同步點落在各次呼叫之間，備份與快照也沿用同一操作契約（§4.10、§8.2） |
-| C4 `RecoveryManager` | `begin` 接收狀態基準，`capture` 接收觀測，`finish` 結束成功批次；另有 `record`、`temp_name`、`clean_stale` | 快照要依觀測核對（A16）；回復要知道本批做過的每個操作 |
+| C4 `RecoveryManager` | `begin` 接收狀態基準，`capture` 接收觀測，`finish` 結束成功批次；另有 `record`、`temp_name`、`clean_stale`；暫存檔的登記抽成 `TempJournal` | 快照要依觀測核對（A16）；回復要知道本批做過的每個操作 |
 | C4 `StateStore.commit(base, newState)` | `commit(bound, base, new, temp)` | 被取代的必須是載入的版本（A23） |
 | C4 `ApplyService` 的 `preview`、`apply` 與 `Executor.execute` | 只有 `apply` 要求 `&WriteLock`；`execute` 要求 `ApprovedPlan` | 預覽唯讀；只執行通過檢查的計畫 |
 | C4 `GitClient.clone_into(url, heldDir)` | `clone_into(url, dest)`，`dest` 由持有的目錄衍生 | 暫存目錄由 `FsMutate` 建立，才能核對身分（§6.3） |
@@ -1004,6 +1006,7 @@ pub struct OperationResult {
 **共同的後置條件**：
 
 - 每個方法先以 `lock.bind(fs)` 取得 `BoundFs`，所有寫入都經由它（§4.10）；`bind` 失敗時不改動任何檔案。
+- 每個方法以子指令名稱開啟一個 `TempJournal`，來源副本、manifest 與狀態檔的暫存檔都由它的 `stage` 取得，結束時呼叫 `finish`。中止後留在來源目錄的暫存檔，由下一個寫入的指令依 journal 清除（§4.13）。
 - manifest 經由 `TomlEditor` 修改，再以 `parse_manifest` 解析修改後的文字；有錯誤時不寫入。這樣指令不會寫出自己無法讀取的 manifest。
 - manifest 依 §6.3 以「取代」寫入，被取代的必須是載入時的版本；使用者在指令執行期間修改了 manifest 時，指令失敗，保留使用者的版本。
 - 不改動任何目標檔。
@@ -1293,9 +1296,9 @@ platform 的實作與 testkit 的 `FaultFs`、`RecordingFs` 都實作全部四�
 
 ```rust
 pub enum FsOp<'a> {
-    CreateFile   { expect: &'a Observation, content: Source<'a>, mode: NewMode, temp: &'a HomePath },
-    ReplaceFile  { expect: &'a Observation, content: Source<'a>, mode: NewMode, temp: &'a HomePath },
-    DeleteFile   { expect: &'a Observation, temp: &'a HomePath },
+    CreateFile   { expect: &'a Observation, content: Source<'a>, mode: NewMode, temp: &'a StagedTemp },
+    ReplaceFile  { expect: &'a Observation, content: Source<'a>, mode: NewMode, temp: &'a StagedTemp },
+    DeleteFile   { expect: &'a Observation, temp: &'a StagedTemp },
     SetMode      { expect: &'a Observation, mode: u32 },
     CreateDir    { expect: &'a Observation, private: bool },
     RemoveDir    { expect: &'a Observation },                  // 必須是空的
@@ -1331,7 +1334,7 @@ pub struct SecurityInfo { /* Linux 與 macOS 的權限位元，或 Windows 的 D
 
 `expect` 的父目錄可以是本批建立的目錄：`CreateDir` 的 `OpOutcome::result` 帶有新目錄的身分，`Observation::under(&created, name)` 以它推導子項目的預期觀測。這就是 §6.3 步驟 1「本批建立的目錄，以建立時記下的身分核對」。
 
-**前置條件**：`HomePath` 已依 §6.1 正規化。`temp` 由 `RecoveryManager::temp_name` 取得，它內部呼叫 `raw_temp_name`；批次中的暫存檔名稱已先寫入 journal（§6.5）。
+**前置條件**：`HomePath` 已依 §6.1 正規化。`temp` 是 `StagedTemp`，只能由 `TempJournal::stage` 取得，所以名稱已先寫入 journal（§4.13、§6.5）。`raw_temp_name` 只有 `TempJournal` 呼叫（§11.3）。
 
 **後置條件**：
 
@@ -1490,18 +1493,19 @@ impl<'a> StateStore<'a> {
     pub fn new(fs: &'a dyn FsObserve, layout: &'a Layout, sync: &'a dyn SyncHook) -> Self;
     pub fn load(&self) -> StateLoadResult;
     /// 寫入 new；被取代的必須是 base（A23）。回傳新的基準，供同一個指令的下一次提交使用。
-    pub fn commit(&self, bound: &BoundFs<'_>, base: &LoadedState, new: &StateFile, temp: &HomePath)
+    pub fn commit(&self, bound: &BoundFs<'_>, base: &LoadedState, new: &StateFile, temp: StagedTemp)
         -> Result<LoadedState, FsError>;
     pub fn path(&self) -> HomePath;
 }
 ```
 
-**前置條件**：`commit` 的 `base` 是本指令載入或提交的結果，`temp` 由呼叫端取得（批次中已寫入 journal）。
+**前置條件**：`commit` 的 `base` 是本指令載入或提交的結果，`temp` 由呼叫端的 `TempJournal` 取得，已寫入 journal。
 
 **後置條件**：
 
 - `load` 經由 `FsObserve::prepare_read` 讀取，在 `prepare_read` 與 `execute` 之間到達 `BeforeCapture`（`StateLoad`），A20 的第一列以此注入。載入規則依 §5.10：不存在時為空的 `Loaded`；損毀與較新的版本分開回報，都不會被當成空紀錄（REL-004）。
 - `commit`：`base` 為 `Missing` 時以 `CreateFile`，否則以 `ReplaceFile` 寫入，`expect` 是 `base.observation`（§6.3）。權限為 `Declared(0o600)`；Windows 繼承狀態目錄的 DACL（§6.4）。在 `BeforeOperation`、`AfterOperation`（`StateCommit`）到達同步點。`written` 與 `new.to_bytes()` 的 SHA-256 不同時，視為寫入失敗。
+- 格式版本：`to_bytes` 寫入 `"format": 1`。載入時 `format` 大於 `1` 為 `StateLoadResult::Newer`，與損毀分開回報，預檢阻擋，不覆寫（§5.10、REL-004）。
 - 相同的狀態是相同的位元組（§5.10）。`commit` 不比較新舊內容；是否需要提交由呼叫端決定（§4.14）。
 
 **錯誤**：載入的結果由 `PreflightChecker` 回報為 `preflight.state`（§4.6）；`commit` 的錯誤由呼叫端轉成 `manage.concurrent-edit`、`manage.write-failed`（§4.8），或批次的執行錯誤（§4.14）。
@@ -1638,6 +1642,15 @@ C3 的 `action`、`disposition` 在本節以 enum 表示，保留原因隨 `Reta
   - `create-only` 依 §5.11：目標存在時為 `Unchanged`、`Proceed`、`RecordChange::Keep`。
   - 比對到的紀錄帶有 `forget_pending` 時一律 `Retain(ForgetPending)`。
   - 比對到的紀錄名稱與本輸出不同時，依上述規則得到 `RecordChange::Keep` 的項目改為 `RecordChange::Rename`，保留的項目除外；`Put` 本來就以本輸出的名稱寫入。所以輸出改名而路徑與內容都沒變時（§5.11 第 3 列、`create-only` 的目標已存在），紀錄也改成新名稱。`Rename` 的項目只更新紀錄，結果為完成，與其他預定完成的項目一樣在提交前重檢（§6.6 第 3 步）。保留的項目依 FR-APL-009 不改紀錄，名稱維持舊的，直到之後某次套用不再保留它；`forget` 因此另外以位置鍵找紀錄（§4.8）。
+- 帶有 `forget_pending` 的紀錄先於其他規則判定，不論 manifest 是否仍宣告該輸出：
+
+  | manifest 宣告該輸出 | 輸出啟用 | 項目 | 處理 |
+  | --- | --- | --- | --- |
+  | 是 | 是 | 啟用的項目 | `Retain(ForgetPending)`：不更新、覆寫或接管目標，不改紀錄 |
+  | 是 | 否 | 清除項目 | `Retain(ForgetPending)`：不刪除 |
+  | 否（停止管理在第 2 步後中止） | — | 清除項目 | `Retain(ForgetPending)`：不刪除 |
+
+  三種情況都提示重新執行 `rosamta forget <名稱>`，完成中斷的停止管理（§5.13）。
 - 沒有被啟用輸出比對到的紀錄，各產生一個清除項目，依 §5.11 的清除表。觀測遇到 `LinkInPath` 時為 `Retain(LocationUnconfirmed)`；位於保留位置時為 `Retain(Reserved)`；已修改而 `choices` 指定刪除時為 `Resolve(Delete)`。
 - 嚴格模式：drift 衝突一律為 `Retain(DriftConflict)`，不套用 `choices`（03 §12「嚴格模式與 exit code」），`strict_blocked()` 為 `true`。
 - `Selector::Path` 以位置鍵與項目比較。沒有比對到任何 drift 衝突（`drift`）或已修改的舊輸出（`delete_modified`）時，回報警告 `apply.choice-unmatched`。同一個項目同時被指定覆寫與接受時，回報錯誤 `apply.choice-conflict`；`All` 與 `Path` 都指定時，`Path` 優先。
@@ -1648,22 +1661,53 @@ C3 的 `action`、`disposition` 在本節以 enum 表示，保留原因隨 `Reta
 
 **隱藏的設計決定**：紀錄與目標的比對方式；項目的順序；`Choices` 的優先順序；期望內容保存在記憶體中。
 
-### 4.13 RecoveryManager
+### 4.13 RecoveryManager 與 TempJournal
 
-**責任**：保存回復快照、記錄本批的每一個操作，在失敗時依相反順序回復（§6.5、§6.6），並清理快照與暫存檔。也負責清理程序中止後殘留的批次目錄。
+**責任**：`RecoveryManager` 保存回復快照、記錄本批的每一個操作，在失敗時依相反順序回復（§6.5、§6.6），並清理快照與暫存檔，也負責清理程序中止後殘留的批次目錄。`TempJournal` 登記暫存檔的名稱，是 `StagedTemp` 唯一的發行者，套用、管理與初始化共用它（§6.5）。
+
+**介面**（`journal`）：
+
+```rust
+/// 已登記在 journal 的暫存檔名稱。定義在 ports，建構函式只有 TempJournal::stage 呼叫（§11.3）。
+pub struct StagedTemp { /* 私有欄位 */ }
+impl StagedTemp { pub fn at(&self) -> &HomePath; }
+
+pub struct TempJournal<'a> { /* bound、journal 的位置、已登記的名稱 */ }
+impl<'a> TempJournal<'a> {
+    /// 以不覆蓋的方式建立 <狀態目錄>/txn/<op_id>/ 與其中的 journal；名稱已存在時依 §5.1 加上 -2、-3。
+    pub fn open(bound: &'a BoundFs<'a>, state_dir: &HomePath, op_id: &str) -> Result<Self, FsError>;
+    /// 以 raw_temp_name 取得 target 旁的暫存檔名稱，附加一行到 journal 並 fsync，之後才回傳。
+    pub fn stage(&mut self, target: &HomePath) -> Result<StagedTemp, FsError>;
+    /// 刪除仍存在的已登記暫存檔，再刪除 txn/<op_id>/。失敗只回報警告 apply.cleanup。
+    pub fn finish(self, diags: &mut Diagnostics);
+}
+```
+
+`op_id` 決定 journal 的位置：套用是批次編號；管理與初始化是子指令的名稱，例如 `forget`。同一時間只有一個會寫入的程序（§6.7），上次中止留下的目錄也已由 `clean_stale` 清除；只有 journal 損毀而保留的目錄（見下方）會占用名稱，這時加上 `-2` 等後綴。
+
+journal 每行登記一個暫存檔，內容是 8 位十六進位的 CRC32、一個空格，以及一個 JSON 物件：
+
+```
+1a2b3c4d {"parent":".config/ghostty","dir_id":{"file_id":"00000000000002f1"},"name":".config.rosamta-tmp.4242.3"}
+```
+
+- `parent`：暫存檔所在目錄在 home 內的相對路徑。
+- `dir_id`：該目錄的 `PersistentId`，寫法同狀態檔的 `parent`（§5.10）。清理時核對它，目錄被換成別的目錄時不刪除。
+- `name`：暫存檔的名稱，必須符合 `^\.[^/]+\.rosamta-tmp\.[0-9]+(\.[0-9]+)?$`，清理時再檢查一次，journal 被改寫成其他名稱時不刪除。
+- CRC32 以 JSON 的位元組計算（crc32fast），用來分辨程序中止時寫到一半的最後一行與其他損毀。
 
 **介面**（`recovery`）：
 
 ```rust
-pub struct RecoveryManager<'a> { /* bound、layout、sync、批次目錄、journal、已完成的操作 */ }
+pub struct RecoveryManager<'a> { /* bound、layout、sync、批次目錄、TempJournal、已完成的操作 */ }
 
 impl<'a> RecoveryManager<'a> {
     /// §6.6 步驟 1：選定批次編號、建立 txn/<批次編號>/，狀態檔存在時擷取它的快照。
     pub fn begin(bound: &'a BoundFs<'a>, layout: &'a Layout, sync: &'a dyn SyncHook,
                  started_at: SystemTime, state: &LoadedState) -> Result<Self, FsError>;
     pub fn batch(&self) -> &BatchId;
-    /// 取得暫存檔名稱，先附加到 journal（§6.5）。
-    pub fn temp_name(&mut self, at: &HomePath) -> Result<HomePath, FsError>;
+    /// 取得暫存檔名稱：委派給自己持有的 TempJournal::stage，本身不建立 StagedTemp。
+    pub fn temp_name(&mut self, at: &HomePath) -> Result<StagedTemp, FsError>;
     /// 擷取快照（§6.5 第 1–3 步）。content 為 false 時不開檔，只記下觀測中的權限（只變更權限的項目）。
     pub fn capture(&mut self, expect: &Observation, content: bool) -> Result<SnapshotId, FsError>;
     /// 記下一個已生效的操作，以及回復它需要的資料。
@@ -1706,17 +1750,19 @@ pub struct RecoveryFailure {
 
 **後置條件**：
 
-- `begin` 依 §6.5 擷取狀態檔的快照，在 `BeforeCapture`、`AfterCapture`（`StateCapture`）到達同步點，核對副本與 `state.observation` 的版本相同（A25）。失敗時刪除剛建立的批次目錄，回傳錯誤，不改動任何目標（03 S5）。
+- `begin` 以批次編號為 `op_id` 開啟 `TempJournal`，再依 §6.5 擷取狀態檔的快照，在 `BeforeCapture`、`AfterCapture`（`StateCapture`）到達同步點，核對副本與 `state.observation` 的版本相同（A25）。失敗時刪除剛建立的批次目錄，回傳錯誤，不改動任何目標（03 S5）。
 - `capture` 以 `FsOp::Capture` 寫入 `txn/<批次編號>/<序號>`，比較 `CaptureInfo::sha256` 與 `expect` 的版本，再 `confirm`。三步都通過才回傳 `SnapshotId`；版本不符時刪除副本，回傳觀測失效（A16）。
 - `rollback` 依 §6.6 的回復表，以與 `record` 相反的順序處理每一個 `Done`，最後處理狀態檔。到達 `BeforeRollback` 一次，每個操作在 `BeforeOperation`、`AfterOperation`（`Revert*`、`StateRollback`）到達同步點。使用快照前，以 `Source::Snapshot` 邊讀邊核對 SHA-256（A16）。一項失敗時記下原因，繼續下一項（04 §3.3）。回復成功的接管項目，刪除它的備份；無法回復的，保留備份並列在 `RecoveryFailure::backup`（§5.12）。
-- `rollback` 與 `finish` 都依 §6.5 清理 journal 中的暫存檔與批次目錄，`rollback` 另外移除變空的 `backups/<批次編號>/`。清理失敗只以警告 `apply.cleanup` 回報，不改變結果（04 §3.3）。
+- `rollback` 與 `finish` 都以 `TempJournal::finish` 清理 journal 中的暫存檔與批次目錄，`rollback` 另外移除變空的 `backups/<批次編號>/`。清理失敗只以警告 `apply.cleanup` 回報，不改變結果（04 §3.3）。
 - `report_stale` 只有 `FsObserve` 與 `FsLockProbe`，不會建立或刪除任何東西。它先以 `probe` 探測鎖定：`HeldByWriter` 時另一個程序正在執行，`txn/` 中的批次目錄可能屬於它，不當作殘留，改回報警告 `lock.apply-in-progress`。`Free` 時持有 `SharedGuard` 直到掃描 `txn/` 結束，掃描期間寫入的程序無法開始，探測與掃描因此相對於寫入是一次完成的，不會把剛開始的批次誤報為殘留。`Absent` 表示鎖定檔還沒建立過，沒有可以持有的鎖定，直接掃描：這時 `txn/` 通常不存在；第一個寫入的程序剛好在這段時間建立鎖定檔與批次目錄時，可能誤報一次殘留，列為已知的限制。
 - `clean_stale` 與 `report_stale` 以 `Layout::state_dir`、`Layout::config_dir` 與 `Layout::txn_root` 找出位置，不需要來源目錄，所以初始化在決定來源目錄之前也能呼叫。
-- `clean_stale` 依每個殘留批次目錄中的 journal 清理（§6.5），以警告 `apply.stale-batch` 說明該批次沒有正常結束。狀態目錄與設定目錄最上層、名稱含 `.rosamta-tmp.` 的項目，是管理與初始化留下的暫存檔，一併刪除；來源目錄中的不刪除，因為來源目錄由使用者以 git 管理，這類檔案會出現在 `git status` 中。
+- `clean_stale` 依 `txn/` 中每個殘留目錄的 journal 清理（§6.5），以警告 `apply.stale-batch` 說明該批次或管理、初始化的操作沒有正常結束。管理與初始化寫入來源目錄與設定目錄時也經由 `TempJournal` 登記，所以這些操作中止後，留在來源目錄中的暫存檔也依 journal 刪除，不會出現在使用者的 `git status` 中；清理不依賴 `Layout` 的來源目錄，只依 journal 中的 `parent` 與 `dir_id`。不以名稱掃描目錄，沒有登記的檔案一律不刪除。
+- journal 的最後一行不完整或 CRC32 不符時，視為程序中止時寫到一半，略過這一行；該暫存檔在登記寫完之前還沒建立。其他行的 CRC32 不符或無法解析時，這個 journal 不可信，不刪除它列出的任何檔案，保留整個目錄，回報警告 `recovery.journal-corrupt`。
+- 每個暫存檔刪除前，依 §6.3 從 home 走訪到 `parent`，路徑中沒有連結、目錄的身分等於 `dir_id`、名稱符合上述格式，才以 `DeleteFile` 刪除。
 
-**錯誤**：`begin`、`temp_name`、`capture` 回傳 `FsError`，觀測失效為 `FsErrorKind::Stale`，由 `Executor` 加上項目轉成 `ExecError`（§4.14）。`ExecError` 定義在 `exec`，而 `exec` 依賴 `recovery`，`recovery` 因此不使用它。`RecoveryFailureKind` 的每個值有固定的字串：`recovery.changed`（回復前的核對不符）、`recovery.snapshot-mismatch`、`recovery.occupied`（位置已被占用，A22）、`recovery.failed`（附作業系統的錯誤）。警告：`apply.cleanup`、`apply.stale-batch`、`lock.apply-in-progress`。
+**錯誤**：`begin`、`temp_name`、`capture` 回傳 `FsError`，觀測失效為 `FsErrorKind::Stale`，由 `Executor` 加上項目轉成 `ExecError`（§4.14）。`ExecError` 定義在 `exec`，而 `exec` 依賴 `recovery`，`recovery` 因此不使用它。`RecoveryFailureKind` 的每個值有固定的字串：`recovery.changed`（回復前的核對不符）、`recovery.snapshot-mismatch`、`recovery.occupied`（位置已被占用，A22）、`recovery.failed`（附作業系統的錯誤）。警告：`apply.cleanup`、`apply.stale-batch`、`lock.apply-in-progress`、`recovery.journal-corrupt`。
 
-**隱藏的設計決定**：快照的命名與保存位置；journal 的格式；回復的順序；備份在回復後的處理。
+**隱藏的設計決定**：快照的命名與保存位置；回復的順序；備份在回復後的處理。journal 的格式與暫存檔的命名只在 `TempJournal`。
 
 ### 4.14 Executor
 
@@ -1947,7 +1993,7 @@ platform 的實作以 `std::process` 執行 git。Linux 與 macOS 在子程序 e
 - 第一次套用沿用一般套用的預檢、drift 與接管的處理，回報與 exit code 都與一般套用相同（FR-INI-011）。套用失敗不撤銷已完成的初始化（03 S6）。
 - `tags` 以加入的方式合併：FR-INI-008 不允許改變這次沒有指定的值，既有的標籤屬於其中。移除標籤要編輯本機設定。
 - 指定的欄位值只檢查名稱的格式；型別與欄位是否存在，由第一次套用或之後的預覽檢查（§4.6 對所有層級檢查）。
-- 除了 git 的寫入，所有寫入都經由 `BoundFs` 的綁定操作。git 的寫入由持有的暫存目錄限制（§6.3、ASM-22）；Linux 與 macOS 上，clone 前後的搬移與 clone 期間的替換是殘餘的情況：clone 結束後 `recheck` 時路徑仍是改變後的狀態，才會發現；路徑在 `recheck` 之前被還原時發現不了（§6.3）。
+- 除了 git 的寫入，所有寫入都經由 `BoundFs` 的綁定操作；manifest 與本機設定的暫存檔由以 `init` 開啟的 `TempJournal` 取得（§4.13）。clone 用的暫存目錄不登記在 journal：它可能是刻意保留給使用者檢查的目錄（第 3 步），不自動清理。git 的寫入由持有的暫存目錄限制（§6.3、ASM-22）；Linux 與 macOS 上，clone 前後的搬移與 clone 期間的替換是殘餘的情況：clone 結束後 `recheck` 時路徑仍是改變後的狀態，才會發現；路徑在 `recheck` 之前被還原時發現不了（§6.3）。
 
 **錯誤**：
 
@@ -2541,9 +2587,9 @@ Windows 的目錄 handle 擋下了改名（ASM-08），步驟 4 是多一層保�
 
 **殘留檔案的清理**（§5.1 的暫存檔與 `txn/`）：
 
-- 批次中每個暫存檔的名稱，包括 §6.3 交換或移開後指向舊檔的名稱，在建立前先把它在 home 內的相對路徑附加到 `txn/<批次編號>/journal`（每行一筆）。
-- 批次成功或回復結束後，依 journal 刪除仍存在的暫存檔，再刪除整個 `txn/<批次編號>/`。刪除經過 §6.3 的走訪，只刪除名稱含 `.rosamta-tmp.` 的項目，不跟隨連結。§6.3 中移不回原位而保留下來的外部檔案不刪除，回報它的位置。
-- 程序中止後，下一個取得鎖定（§6.7）的指令在規劃之前，依 journal 清理每一個殘留的批次目錄，並在標準錯誤說明該批次沒有正常結束。中止的批次可能已改動部分輸出，但每個輸出都是完整的舊版或新版（REL-001），狀態檔也是（REL-002）。已寫入、狀態卻未提交的輸出，下次規劃時內容符合期望，依 §5.11 只更新紀錄或直接納管；已刪除而未提交的，依「舊檔不存在」只移除紀錄。所以不需要另外的復原步驟。
+- 每個暫存檔，包括 §6.3 交換或移開後指向舊檔的名稱，在建立前先由 `TempJournal::stage` 登記到 `txn/<op_id>/journal` 並 `fsync`（§4.13）。每行含父目錄的相對路徑與身分 `dir_id`、暫存檔名稱與 CRC32。套用以批次編號為 `op_id`；管理與初始化以子指令名稱，它們寫入來源目錄與設定目錄的暫存檔也登記在這裡。
+- 操作成功或回復結束後，依 journal 刪除仍存在的暫存檔，再刪除整個 `txn/<op_id>/`。刪除經過 §6.3 的走訪，父目錄的身分須等於 `dir_id`，名稱須符合 §4.13 的格式，不跟隨連結。§6.3 中移不回原位而保留下來的外部檔案不刪除，回報它的位置。
+- 程序中止後，下一個取得鎖定（§6.7）的指令在規劃之前，依 journal 清理每一個殘留的目錄，包括管理與初始化留在來源目錄中的暫存檔。最後一行寫到一半時略過；其他行損毀時不刪除任何檔案，回報 `recovery.journal-corrupt`（§4.13）。並在標準錯誤說明該批次或操作沒有正常結束。中止的批次可能已改動部分輸出，但每個輸出都是完整的舊版或新版（REL-001），狀態檔也是（REL-002）。已寫入、狀態卻未提交的輸出，下次規劃時內容符合期望，依 §5.11 只更新紀錄或直接納管；已刪除而未提交的，依「舊檔不存在」只移除紀錄。所以不需要另外的復原步驟。
 - 初始化取得遠端來源時使用的暫存目錄（§6.3）不在自動清理的範圍：它可能是 §4.16 回報 `init.stale` 或 `init.rollback-kept` 時刻意保留的目錄。下次初始化發現它時回報 `init.staging-exists`，由使用者確認後刪除。
 - 預覽與查詢不取得鎖定，也不寫入，所以不清理；發現殘留的批次目錄時，只在標準錯誤提示。
 - 清理失敗只在標準錯誤警告，不改變已提交的結果與 exit code（04 §3.3）。
@@ -3053,6 +3099,7 @@ error[preflight.collision]: outputs "nvim" and "nvim-work" have the same target 
 | `apply.choice-conflict`、`apply.choice-unmatched` | 選項與路徑 | 以 `rosamta status` 查看 drift 衝突的路徑 |
 | `apply.stale-batch` | 批次編號；說明上次沒有正常結束，殘留的檔案已清理或尚未清理 | 預覽與查詢時：執行任何會寫入的子指令來清理 |
 | `apply.cleanup` | 未能刪除的路徑、作業系統的錯誤 | — |
+| `recovery.journal-corrupt` | journal 的路徑與損毀的行號；說明列出的暫存檔都沒有刪除 | 確認後自行刪除 `txn/` 中的該目錄與其中列出的暫存檔 |
 | `exec.*`、`recovery.*` | 見上方 | — |
 | `init.clone-failed` | repo 的位址、git 的 exit status 與錯誤訊息（FR-INI-010） | — |
 | `init.source-exists` | 來源目錄的位置 | 空目錄：先刪除它；否則以 `--source` 指定其他位置 |
@@ -3196,10 +3243,11 @@ JSON 的型別定義在執行檔的 `output::json`（§9.10），由 core 的型
 | `Reported`、`Checked<T>` | `Diagnostics::error`（§4.1） | 回傳失敗時至少已記錄一個錯誤 |
 | `TemplateValues` | `PreflightChecker::check_inputs`（§4.5） | 交給範本的值都通過了型別檢查 |
 | `DesiredContent` | `Planner`（§4.12） | 寫入的內容來自預檢時的那一次渲染或讀取（A24） |
+| `StagedTemp` | `TempJournal::stage`（§4.13） | 每個暫存檔在建立前都已登記在 journal，中止後能依 journal 清理 |
 | `ApprovedPlan` | `ApplyService`（§4.14） | `Executor` 只執行通過預檢與模式檢查的計畫 |
 | `RawPath`、`HomePath`、`SourceRelPath` 與名稱的 newtype | 各自的 `parse`、`expand` 與 `FromStr`（§4.1） | 路徑已依 §6.1 正規化，名稱符合 §5.3 的格式 |
 
-`TemplateValues`、`DesiredContent`、`ApprovedPlan` 的建構函式是 `pub(crate)`，Rust 無法進一步限制成只有某個 module 能呼叫，所以由 §11.3 的檢查補上。
+`TemplateValues`、`DesiredContent`、`ApprovedPlan`、`StagedTemp` 的建構函式是 `pub(crate)`，Rust 無法進一步限制成只有某個 module 能呼叫，所以由 §11.3 的檢查補上。
 
 ### 10.3 考慮過但不採用的模式
 
@@ -3249,16 +3297,17 @@ Valente 以 conceptual integrity 指系統的一致性：同類的問題以同�
 | `TemplateEngine`、`CompiledTemplate`、`SourceLoader` | 範本的編譯、引用分析與渲染；`SourceLoader` 讀取範本與原樣複製兩種來源 | `FsObserve`、`Layout`、`ModuleSet` | OCP：新增範本函式只改註冊表（§4.5）。DIP：經由 trait 讀檔 | 通過 |
 | `PreflightChecker` | 三個階段都是寫入前的檢查，沒有狀態 | `AnalysisContext` 借用八種資料，`TargetSet`、`ApplyPlan` | Demeter：經由 `ctx` 讀取設定與值的內部 | 接受（A2） |
 | `TomlEditor` | 只處理 TOML 文字，不知道設定的意義 | 無 | SRP | 通過 |
-| `ManifestService` | 三個方法都修改 manifest | `FsMutate`、`WriteLock`、`Layout`、`StateStore`、`SyncHook`、`TomlEditor`、`parse_manifest` | `StateStore` 只有 `forget` 使用 | 接受（A4） |
+| `ManifestService` | 三個方法都修改 manifest | `FsMutate`、`WriteLock`、`TempJournal`、`Layout`、`StateStore`、`SyncHook`、`TomlEditor`、`parse_manifest` | `StateStore` 只有 `forget` 使用 | 接受（A4） |
 | `QueryService` | 只有唯讀的查詢 | 建構時借用七項資料；只持有 `FsObserve` | — | 通過；建構方式見 A5 |
 | `FsObserve`、`FsLockProbe`、`FsLockAcquire`、`FsMutate`（trait） | 依使用者分成唯讀、探測鎖定、取得鎖定與寫入 | — | ISP：唯讀的使用者只看到 `FsObserve`。LSP：platform、`FaultFs` 與 `RecordingFs` 遵守同一份後置條件（§4.10），包裝者轉交被包裝者的 `InstanceToken`；`FaultFs` 只能回傳實際可能發生的錯誤，`applied` 必須正確 | 修正後通過（D8） |
 | `WriteLock`、`BoundFs` | 表示持有鎖定，並建立寫入的證明 | `FsLockAcquire`、`FsMutate`、`InstanceToken` | 封裝：欄位私有，只有 core 能建立 | 修正後通過（D8） |
 | `StateStore` | 狀態檔的格式、載入與提交 | `FsObserve`、`BoundFs`、`Layout`、`SyncHook` | SRP：快照與回復在 `RecoveryManager` | 通過 |
 | `Planner` | `targets` 與 `plan` 都從設定與觀測推出計畫 | `FsObserve`、`HostContext`、`Layout`、`PlanInput` 的八項資料 | 不接收 `AnalysisContext`，避免 `plan` 與 `preflight` 循環（§4.12） | 通過 |
-| `RecoveryManager` | 本批的快照與回復，以及跨批次的殘留清理 | `BoundFs`、`FsObserve`、`FsLockProbe`、`Layout`、`SyncHook`、`LoadedState` | 修正前回傳 `exec` 的型別，形成循環 | 修正後通過（D4、D6）；兩種責任見 A3 |
+| `RecoveryManager` | 本批的快照與回復，以及跨批次的殘留清理 | `BoundFs`、`TempJournal`、`FsObserve`、`FsLockProbe`、`Layout`、`SyncHook`、`LoadedState` | 修正前回傳 `exec` 的型別，形成循環 | 修正後通過（D4、D6）；兩種責任見 A3 |
+| `TempJournal` | 只登記與清理暫存檔，不知道是哪一種操作 | `BoundFs` | SRP；不重做高層的操作，所以不依賴 `config`、`docedit`、`manage` | 通過 |
 | `Executor` | 執行計畫、提交狀態、交給回復 | `FsMutate`、`WriteLock`、`StateStore`、`RecoveryManager`、`SyncHook`、`ApprovedPlan` | — | 通過 |
 | `ApplyService` | Facade，只排列步驟，沒有自己的判定 | 依賴最多：`ConfigLoader`、`StateStore`、`ValueResolver`、`SourceLoader`、`Planner`、`PreflightChecker`、`Executor` | Facade 的出向依賴多是預期的，依賴的都是公開介面；入向依賴只有執行檔，`InitializationService` 經由 `ApplyUseCase` | 通過 |
-| `InitializationService` | 準備來源目錄與本機設定，重用套用 | `FsMutate`、`WriteLock`、`GitClient`、`ApplyUseCase`、`ConfigLoader`、`TomlEditor` | DIP：git 經由 trait | 通過 |
+| `InitializationService` | 準備來源目錄與本機設定，重用套用 | `FsMutate`、`WriteLock`、`TempJournal`、`GitClient`、`ApplyUseCase`、`ConfigLoader`、`TomlEditor` | DIP：git 經由 trait | 通過 |
 | `GitClient`（trait） | 只有 clone | — | ISP、DIP | 通過 |
 | 執行檔的 `run`、`output` | 組合 platform 與 core；轉換輸出 | core 與 platform 的公開介面 | 規則不在執行檔重做（§9） | 通過 |
 
@@ -3278,7 +3327,7 @@ core 另外啟用 `clippy::unwrap_used` 與 `clippy::expect_used`（§11.1）。
 - module 之間的引用一律寫成 `crate::<module>`，`super::` 只用在同一個 module 內。測試收集每個 module 引用的 `crate::<module>`，與 §3.2 的「可依賴」比對；出現 `super::super` 也視為失敗。
 - 唯讀的 module（`config`、`template`、`plan`、`preflight`、`query`）不得引用 `ports::FsMutate` 與 `ports::FsLockAcquire`（§3.2）。`FsLockAcquire::lock_exclusive` 只在 `ports` 的 `WriteLock::acquire` 呼叫。
 - workspace 的測試（`only_platform_and_testkit_impl_lock_acquire`）掃描各 crate 的 `impl … for`，只有 platform 與 testkit 能實作 `FsLockAcquire` 與 `FsIdentity`（§4.10）。
-- `pub(crate)` 無法限制成只有某個 module 能呼叫，所以測試另外確認三個建構函式的呼叫位置：`TemplateValues` 只在 `preflight`、`DesiredContent` 只在 `plan`、`ApprovedPlan` 只在 `apply`。`#[cfg(test)]` 的單元測試檔不在此限，§5.11 的判定等單元測試要直接建立這些值（§8.1）。依 §4 的介面，這三個型別都只有上述的建立者（§4.5、§4.12、§4.14、§4.15）。
+- `pub(crate)` 無法限制成只有某個 module 能呼叫，所以測試另外確認四個建構函式的呼叫位置：`TemplateValues` 只在 `preflight`、`DesiredContent` 只在 `plan`、`ApprovedPlan` 只在 `apply`、`StagedTemp` 只在 `journal`。`FsMutate::raw_temp_name` 也只在 `journal` 呼叫。`#[cfg(test)]` 的單元測試檔不在此限，§5.11 的判定等單元測試要直接建立這些值（§8.1）。依 §4 的介面，這四個型別都只有上述的建立者（§4.5、§4.12、§4.14、§4.15）。
 
 ### 11.4 發現的問題與處理
 
@@ -3295,13 +3344,14 @@ core 另外啟用 `clippy::unwrap_used` 與 `clippy::expect_used`（§11.1）。
 | D7 | 代碼 `docedit.mixed-line-endings` 以內部 module 的名稱當前綴，使用者看不到 `docedit` | conceptual integrity（命名） | 改為 `config.mixed-line-endings`，與 §9.5 的前綴規則一致（§4.7、§4.8、§4.16） |
 | D8 | `FileSystem` 把唯讀、鎖定準備與寫入放在同一個 trait：唯讀的 `Planner`、`QueryService` 也看得到寫入方法，而 `ensure_private_dir` 與 `lock` 不要求鎖定就能呼叫；`WriteLock` 也沒有與建立它的實作綁定。原本列為接受的 A1 | ISP、封裝 | 拆成 `FsObserve`、`FsLockProbe`、`FsLockAcquire`、`FsMutate`；寫入方法改要求 `BindProof`；`WriteLock` 只由 core 的 `acquire` 建立，以 `InstanceToken` 與 `bind` 核對實作（§3.2、§4.10、§11.3；SDS W-1） |
 | D9 | `GitClient` 定義在第 3 層的 `init`，由 platform 實作，platform 因此依賴第 3 層；`InitializationService` 依賴具體的 `ApplyService`，第一次套用又重新讀取剛寫入的本機設定；`SyncHook` 被歸為 Observer | 依賴方向、DIP、命名 | `GitClient` 移到 `ports`；新增 `ApplyUseCase::apply_with_layout`，初始化傳入已驗證的 `Layout`；`SyncHook` 改稱 Test Seam（§3.2、§4.15、§4.16、§10.1；SDS W-3） |
+| D10 | 管理與初始化寫入來源目錄時，暫存檔沒有登記，中止後留在使用者的 git 工作樹中，`clean_stale` 只能以名稱掃描狀態目錄與設定目錄；暫存檔名稱也可以不經 journal 取得 | 資訊隱藏、conceptual integrity | 新增第 2 層的 `TempJournal`，作為 `StagedTemp` 唯一的發行者，套用、管理與初始化共用；journal 每行有 `dir_id`、嚴格的名稱與 CRC32。拒絕在 `clean_stale` 重做 `forget` 等高層操作：那會讓第 2 層依賴 `docedit` 與 `manage`，也讓 `apply` 修改來源目錄；中斷的停止管理改由 §4.12 的 `forget_pending` 列保留目標（§4.8、§4.11–§4.13、§6.5；SDS W-4） |
 
 接受、不修改的問題：
 
 | 編號 | 問題 | 不修改的理由 |
 | --- | --- | --- |
 | A2 | `AnalysisContext` 借用八種資料，`PreflightChecker` 經由它讀取設定與值的內部（耦合面寬、Demeter） | 預檢的本質是檢查整批輸入的一致性，需要看到全部資料。呼叫者只有 `ApplyService`，借用都是唯讀的；依階段拆成不同的 context，會在三個型別重複大部分欄位 |
-| A3 | `RecoveryManager` 同時負責本批的回復與跨批次的殘留清理（SRP） | 兩者都依賴 journal 與批次目錄的格式。拆開後，這個格式就要成為兩個類別之間的公開介面，違反資訊隱藏（§4.13） |
+| A3 | `RecoveryManager` 同時負責本批的回復與跨批次的殘留清理（SRP） | journal 的格式已移到 `TempJournal`（D10），但兩者仍都依賴批次目錄中快照的格式。拆開後，這個格式就要成為兩個類別之間的公開介面，違反資訊隱藏（§4.13） |
 | A4 | `ManifestService` 持有 `StateStore`，只有 `forget` 使用（內聚） | 三個方法共用 manifest 的修改規則：以 `TomlEditor` 修改、以 `parse_manifest` 確認、依載入時的版本取代（§4.8）。把 `forget` 拆成另一個服務，就要重複這段規則 |
 | A5 | `ApplyService` 自行載入設定，`QueryService` 卻在建構時接收已載入的資料，兩種服務的建構方式不同（conceptual integrity） | `ApplyService` 是 Facade：初始化在建立來源目錄之後要重新載入（§4.16），預覽與套用也必須以相同方式載入。查詢沒有這個需求；由執行檔載入一次，`query` 與 `list` 就能共用同一段流程（§9.3） |
 
