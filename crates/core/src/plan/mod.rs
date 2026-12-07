@@ -2,6 +2,8 @@
 //! apply share one `Planner`.
 
 mod planner;
+#[cfg(any(test, feature = "test-support"))]
+mod testing;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,6 +17,9 @@ use crate::path::HomePath;
 use crate::ports::{EntryKind, FsError, FsObserve, LocationKey, Observation, Sha256};
 use crate::state::{ComparisonMetadata, LoadedState, ManagedOutputRecord};
 use crate::template::{LoadedSource, TemplateValues};
+
+#[cfg(any(test, feature = "test-support"))]
+pub use testing::PlanItemBuilder;
 
 /// Holds only `FsObserve`, so it cannot write (FR-PLN-004).
 pub struct Planner<'a> {

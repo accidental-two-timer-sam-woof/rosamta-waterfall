@@ -2,6 +2,8 @@
 //! §6.6).
 
 mod manager;
+#[cfg(any(test, feature = "test-support"))]
+mod testing;
 
 use std::time::SystemTime;
 

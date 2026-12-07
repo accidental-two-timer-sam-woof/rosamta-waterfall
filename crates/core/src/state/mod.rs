@@ -1,6 +1,8 @@
 //! The state file: format, loading, and commits (SDS §4.11, §5.10, C3).
 
 mod store;
+#[cfg(any(test, feature = "test-support"))]
+mod testing;
 
 use std::collections::BTreeMap;
 

@@ -27,6 +27,11 @@ pub(super) struct Compiled {
     references: References,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn compiled_for_tests(meta: TemplateMeta, references: References) -> Compiled {
+    Compiled { meta, references }
+}
+
 pub(super) fn compile(
     env: &Environment,
     text: TemplateText,
