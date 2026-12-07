@@ -1757,8 +1757,8 @@ journal 每行登記一個暫存檔，內容是 8 位十六進位的 CRC32、一
 1a2b3c4d {"parent":".config/ghostty","dir_id":{"file_id":"00000000000002f1"},"name":".config.rosamta-tmp.4242.3"}
 ```
 
-- `parent`：暫存檔所在目錄在 home 內的相對路徑。`""`（空字串）表示 home 根目錄本身，例如 `~/.gitconfig` 的暫存檔，讀入後對應 `remove_temp` 的 `parent` 為 `None`（`HomePath` 不允許空路徑）。
-- `dir_id`：該目錄的 `PersistentId`，寫法同狀態檔的 `parent`（§5.10）。清理時核對它，目錄被換成別的目錄時不刪除；`parent` 為 `""` 時核對 home 目錄的 `PersistentId`。
+- `parent`：暫存檔所在目錄在 home 內的相對路徑。`null` 表示 home 根目錄本身，例如 `~/.gitconfig` 的暫存檔，讀入後對應 `remove_temp` 的 `parent` 為 `None`（`HomePath` 不允許空路徑）。
+- `dir_id`：該目錄的 `PersistentId`，寫法同狀態檔的 `parent`（§5.10）。清理時核對它，目錄被換成別的目錄時不刪除；`parent` 為 `null` 時核對 home 目錄的 `PersistentId`。
 - `name`：暫存檔的名稱，必須符合 `^\.[^/]+\.rosamta-tmp\.[0-9]+(\.[0-9]+)?$`，清理時再檢查一次，journal 被改寫成其他名稱時不刪除。
 - CRC32 以 JSON 的位元組計算（crc32fast），用來分辨程序中止時寫到一半的最後一行與其他損毀。
 
