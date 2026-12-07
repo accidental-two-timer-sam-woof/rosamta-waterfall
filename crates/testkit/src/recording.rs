@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use rosamta_core::path::HomePath;
 use rosamta_core::ports::{
@@ -9,9 +10,41 @@ use rosamta_core::ports::{
     InstanceToken, LockGuard, LockProbe, SharedGuard,
 };
 
-struct DummyGuard;
-impl LockGuard for DummyGuard {}
-impl SharedGuard for DummyGuard {}
+/// Lock state shared with the guards, so dropping a guard releases its lock
+/// even after the `RecordingFs` itself has moved or been dropped.
+#[derive(Default)]
+struct LockState {
+    lock_file_exists: Cell<bool>,
+    writer_locked: Cell<bool>,
+    shared_locks: Cell<usize>,
+}
+
+/// Exclusive lock taken by `lock_exclusive`; dropping it frees the writer slot.
+struct WriteGuard {
+    state: Rc<LockState>,
+}
+
+impl LockGuard for WriteGuard {}
+
+impl Drop for WriteGuard {
+    fn drop(&mut self) {
+        self.state.writer_locked.set(false);
+    }
+}
+
+/// Shared lock taken by `probe`; while one is alive no writer can lock.
+struct SharedLockGuard {
+    state: Rc<LockState>,
+}
+
+impl SharedGuard for SharedLockGuard {}
+
+impl Drop for SharedLockGuard {
+    fn drop(&mut self) {
+        let held = self.state.shared_locks.get();
+        self.state.shared_locks.set(held.saturating_sub(1));
+    }
+}
 
 /// In-memory adapter for all four filesystem ports.
 ///
@@ -21,8 +54,7 @@ pub struct RecordingFs {
     token: InstanceToken,
     files: RefCell<BTreeMap<String, Vec<u8>>>,
     dirs: RefCell<BTreeSet<String>>,
-    lock_file_exists: Cell<bool>,
-    writer_locked: Cell<bool>,
+    lock: Rc<LockState>,
     mutating_calls: RefCell<Vec<String>>,
 }
 
@@ -32,8 +64,7 @@ impl RecordingFs {
             token: InstanceToken::new(),
             files: RefCell::new(BTreeMap::new()),
             dirs: RefCell::new(BTreeSet::new()),
-            lock_file_exists: Cell::new(false),
-            writer_locked: Cell::new(false),
+            lock: Rc::new(LockState::default()),
             mutating_calls: RefCell::new(Vec::new()),
         }
     }
@@ -51,8 +82,8 @@ impl RecordingFs {
     /// Simulates another process: creates the lock file, and holds the
     /// exclusive lock when `held` is true.
     pub fn set_external_write_lock(&self, held: bool) {
-        self.lock_file_exists.set(true);
-        self.writer_locked.set(held);
+        self.lock.lock_file_exists.set(true);
+        self.lock.writer_locked.set(held);
     }
 
     pub fn mutating_calls(&self) -> Vec<String> {
@@ -103,29 +134,34 @@ impl FsObserve for RecordingFs {
 
 impl FsLockProbe for RecordingFs {
     fn probe(&self, _state_dir: &HomePath) -> Result<LockProbe, FsError> {
-        if !self.lock_file_exists.get() {
+        if !self.lock.lock_file_exists.get() {
             Ok(LockProbe::Absent)
-        } else if self.writer_locked.get() {
+        } else if self.lock.writer_locked.get() {
             Ok(LockProbe::HeldByWriter)
         } else {
-            Ok(LockProbe::Free(Box::new(DummyGuard)))
+            self.lock.shared_locks.set(self.lock.shared_locks.get() + 1);
+            Ok(LockProbe::Free(Box::new(SharedLockGuard {
+                state: Rc::clone(&self.lock),
+            })))
         }
     }
 }
 
 impl FsLockAcquire for RecordingFs {
     fn lock_exclusive(&self, state_dir: &HomePath) -> Result<Box<dyn LockGuard>, FsError> {
-        if self.writer_locked.get() {
+        if self.lock.writer_locked.get() || self.lock.shared_locks.get() > 0 {
             return Err(FsError {
                 kind: FsErrorKind::Locked,
                 path: state_dir.as_str().to_owned(),
             });
         }
         self.dirs.borrow_mut().insert(state_dir.as_str().to_owned());
-        self.lock_file_exists.set(true);
-        self.writer_locked.set(true);
+        self.lock.lock_file_exists.set(true);
+        self.lock.writer_locked.set(true);
         self.record(format!("lock_exclusive({})", state_dir.as_str()));
-        Ok(Box::new(DummyGuard))
+        Ok(Box::new(WriteGuard {
+            state: Rc::clone(&self.lock),
+        }))
     }
 }
 

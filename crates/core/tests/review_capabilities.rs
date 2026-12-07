@@ -198,3 +198,49 @@ fn bind_succeeds_after_fs_moved() {
     let moved = Box::new(fs);
     assert!(lock.bind(&*moved).is_ok());
 }
+
+#[test]
+fn write_lock_can_be_reacquired_after_release() {
+    let fs = RecordingFs::new();
+    let state_dir = HomePath::parse(".local/state/rosamta").unwrap();
+    let target = HomePath::parse(".config/app.conf").unwrap();
+
+    let first = WriteLock::acquire(&fs, &state_dir).unwrap();
+    drop(first);
+
+    let second = WriteLock::acquire(&fs, &state_dir).unwrap();
+    second
+        .bind(&fs)
+        .unwrap()
+        .write_atomic(&target, b"ok")
+        .unwrap();
+    assert_eq!(
+        fs.mutating_calls(),
+        vec![
+            "lock_exclusive(.local/state/rosamta)",
+            "lock_exclusive(.local/state/rosamta)",
+            "write_atomic(.config/app.conf)"
+        ]
+    );
+}
+
+#[test]
+fn write_lock_waits_for_shared_guard_from_probe() {
+    let fs = RecordingFs::new();
+    let state_dir = HomePath::parse(".local/state/rosamta").unwrap();
+    fs.set_external_write_lock(false);
+
+    let shared_guard = match fs.probe(&state_dir).unwrap() {
+        LockProbe::Free(guard) => guard,
+        _ => panic!("expected LockProbe::Free"),
+    };
+    let err = match WriteLock::acquire(&fs, &state_dir) {
+        Ok(_) => panic!("expected Locked while the shared guard is held"),
+        Err(e) => e,
+    };
+    assert_eq!(err.kind, FsErrorKind::Locked);
+    assert!(fs.mutating_calls().is_empty());
+
+    drop(shared_guard);
+    assert!(WriteLock::acquire(&fs, &state_dir).is_ok());
+}
