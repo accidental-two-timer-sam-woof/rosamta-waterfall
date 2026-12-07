@@ -164,9 +164,9 @@ USE-003 要求的四項內容中，範本路徑、行號與原因或欄位名稱
 | crate | 種類 | 內容 | 依賴的 workspace crate | 外部 crate |
 | --- | --- | --- | --- | --- |
 | `rosamta` | 執行檔 | 命令列介面（§9）。啟動時收集主機資訊，建立 platform 的實作，交給 core 的服務 | core、platform | clap、similar、serde、serde_json（§9.10） |
-| `rosamta-core` | 函式庫 | 03 的全部服務與資料型別，以及 `FileSystem`、`GitClient` 兩個 trait | 無 | toml_edit、minijinja、serde、serde_json、sha2 |
-| `rosamta-platform` | 函式庫 | `FileSystem` 的 Unix 與 Windows 實作、`GitClient` 的實作（呼叫 `git` 執行檔），以及主機資訊的收集 | core | rustix（Unix）、windows-sys（Windows） |
-| `rosamta-testkit` | 函式庫，只作 dev-dependency | 可注入故障的 `FileSystem`、在同步點執行注入的 `SyncHook`、建立測試用 home 的工具（§8） | core、platform | — |
+| `rosamta-core` | 函式庫 | 03 的全部服務與資料型別；檔案系統的四個 trait（`FsObserve`、`FsLockProbe`、`FsLockAcquire`、`FsMutate`）與 `GitClient` trait | 無 | toml_edit、minijinja、serde、serde_json、sha2 |
+| `rosamta-platform` | 函式庫 | 檔案系統 trait 的 Unix 與 Windows 實作、`GitClient` 的實作（呼叫 `git` 執行檔），以及主機資訊的收集 | core | rustix（Unix）、windows-sys（Windows） |
+| `rosamta-testkit` | 函式庫，只作 dev-dependency | 可注入故障的檔案系統實作 `FaultFs`、記錄呼叫的 `RecordingFs`、在同步點執行注入的 `SyncHook`、建立測試用 home 的工具（§8） | core、platform | — |
 
 外部 crate 一律以 `=` 鎖定版本。toml_edit、minijinja、rustix、windows-sys 沿用 pilot 驗證過的版本；其餘在實作開始時鎖定，升級時以 MNT-002 的回歸設定集檢查。
 
@@ -177,9 +177,9 @@ USE-003 要求的四項內容中，範本路徑、行號與原因或欄位名稱
 - core 的 `Cargo.toml` 不列 rustix 與 windows-sys，core 誤用平台 API 就無法編譯，不必靠 review 發現。
 - core 在三平台編譯出同一份邏輯，平台差異集中在 platform 的 `unix`、`windows` 兩個 module，PORT-001 的測試重點因此明確。
 
-core 不直接使用 `std::fs`、`std::process`、`std::net`、`std::env`。檔案操作經過 `FileSystem`，git 經過 `GitClient`；作業系統、主機名稱、home 與環境變數由執行檔在啟動時收集成 `HostContext`（C2）傳入，整次執行使用同一份（04 §2）。這項限制以 clippy 的 `disallowed-methods`、`disallowed-types` 設定在 core 檢查，CI 把警告當作錯誤。如此 core 沒有建立網路連線的途徑，唯一的對外連線是初始化時 `GitClient` 呼叫的 `git`，IF-013 只需檢查這一處。
+core 不直接使用 `std::fs`、`std::process`、`std::net`、`std::env`。檔案操作經過 `ports` 的檔案系統 trait（§4.10），git 經過 `GitClient`；作業系統、主機名稱、home 與環境變數由執行檔在啟動時收集成 `HostContext`（C2）傳入，整次執行使用同一份（04 §2）。這項限制以 clippy 的 `disallowed-methods`、`disallowed-types` 設定在 core 檢查，CI 把警告當作錯誤。如此 core 沒有建立網路連線的途徑，唯一的對外連線是初始化時 `GitClient` 呼叫的 `git`，IF-013 只需檢查這一處。
 
-讀取來源目錄也經過 `FileSystem`：04 §3.1 要求實際讀取的檔案位於來源目錄內，A9、A24 會在開檔前替換路徑，所以來源與目標使用同一套不跟隨連結的開檔方式（§6）。只依檔案系統而定的行為，例如目錄是否區分大小寫，也由 `FileSystem` 回答（§6），core 不依作業系統猜測。
+讀取來源目錄也經過 `FsObserve`：04 §3.1 要求實際讀取的檔案位於來源目錄內，A9、A24 會在開檔前替換路徑，所以來源與目標使用同一套不跟隨連結的開檔方式（§6）。只依檔案系統而定的行為，例如目錄是否區分大小寫，也由 `FsObserve` 回答（§6），core 不依作業系統猜測。
 
 ### 3.2 core 的 module
 
@@ -191,7 +191,7 @@ core 的 module 分成四層。依賴只能指向較低的層，或下表「可�
 | 0 | `name` | — | 有格式限制的名稱與 `FieldRef`（§4.1），以及權限位元 `Permissions`（§5.4） | — |
 | 0 | `host` | `HostContext`、`Platform` | 主機資訊與環境變數的快照 | — |
 | 0 | `path` | 目標路徑的型別 | `~` 與環境變數的展開、home 內的相對路徑、路徑比較（§6） | `host` |
-| 0 | `fs` | `FileSystem`、`FileInspection` | trait，以及它使用的檔案身分、類型、內容指紋與目錄 handle；鎖定 `WriteLock`；同步點與 `SyncHook` trait（§8.2） | `diag`、`path` |
+| 0 | `ports` | `FileSystem`、`FileInspection` | 檔案系統的四個 trait：唯讀的 `FsObserve`、探測鎖定的 `FsLockProbe`、取得鎖定的 `FsLockAcquire`、寫入的 `FsMutate`（§4.10），以及它們使用的檔案身分、類型、內容指紋與目錄 handle；鎖定 `WriteLock`、實例編號 `InstanceToken`、綁定 `BoundFs` 與 `BindProof`；同步點與 `SyncHook` trait（§8.2） | `diag`、`path` |
 | 0 | `layout` | `Layout` | 程式使用的位置（§5.1）與保留位置（§5.2） | `diag`、`host`、`path` |
 | 1 資料 | `config` | `ConfigLoader`、`EffectiveConfig`、`Manifest`、`OutputDefinition`、`ModuleDecl`、`FieldDecl`、`Assignment`、`Profile`、`ProfileRule`、`LocalSettings`、`TemplateRef` | 讀取四種設定檔與內建資源，合併內建輸出與覆寫（§5.3–§5.9） | 第 0 層 |
 | 1 | `docedit` | `TomlEditor` | 保留格式的 TOML 編輯（§5.3） | `diag` |
@@ -209,7 +209,7 @@ core 的 module 分成四層。依賴只能指向較低的層，或下表「可�
 
 03 C4 的服務關係在 module 層級細化如下：
 
-- `ConfigLoader` 經由 `FileSystem` 讀取來源目錄，理由見 §3.1。
+- `ConfigLoader` 經由 `FsObserve` 讀取來源目錄，理由見 §3.1。
 - `PreflightChecker` 使用 `template` 的靜態引用，在渲染前找出拼錯的欄位（§2.3）。
 - `QueryService` 使用 `template` 的靜態引用回答引用查詢。這項依賴對應 03 C4 的來源載入及 04 §2 的範本引用查詢。
 - `ManifestService` 使用 `config` 取得內建輸出的名稱，使用 `docedit` 修改設定檔。C4 只畫出 `StateStore` 與 `FileSystem`。
@@ -217,17 +217,19 @@ core 的 module 分成四層。依賴只能指向較低的層，或下表「可�
 
 依賴方向由 module 的 `use` 決定，編譯器不會檢查層級。§11 依 §4 的介面核對每個 module 的依賴，並以 core 的測試檢查各 module 引用的 `crate::` 路徑都在上表的範圍內（§11.3）。
 
+唯讀的 module 不得取得寫入或鎖定的能力：`config`、`template`、`plan`、`preflight`、`query` 不得引用 `ports::FsMutate` 與 `ports::FsLockAcquire`，同樣由 §11.3 的測試檢查。
+
 ### 3.3 platform 與執行檔的 module
 
 | crate | module | 責任 |
 | --- | --- | --- |
-| `rosamta-platform` | `unix` | `FileSystem` 的 Linux 與 macOS 實作，以 rustix 呼叫 `openat`、`renameat`、`unlinkat`、`linkat` 等以目錄 fd 為基準的操作（§7.3） |
-| `rosamta-platform` | `windows` | `FileSystem` 的 Windows 實作，以 windows-sys 呼叫 `CreateFileW`、`SetFileInformationByHandle`、`MoveFileExW` 等操作（§7.3） |
+| `rosamta-platform` | `unix` | 檔案系統 trait 的 Linux 與 macOS 實作，以 rustix 呼叫 `openat`、`renameat`、`unlinkat`、`linkat` 等以目錄 fd 為基準的操作（§7.3） |
+| `rosamta-platform` | `windows` | 檔案系統 trait 的 Windows 實作，以 windows-sys 呼叫 `CreateFileW`、`SetFileInformationByHandle`、`MoveFileExW` 等操作（§7.3） |
 | `rosamta-platform` | `host` | 收集 `HostContext`：作業系統、主機名稱（IF-011）、home 與環境變數 |
 | `rosamta-platform` | `git` | `GitClient` 的實作，以 `std::process` 執行系統上的 `git`（§2.1） |
 | `rosamta` | `main`、`cli`、`args`、`run`、`output`、`term` | 子指令、參數與輸出格式（§9.10） |
 
-`unix` 與 `windows` 以 `#[cfg]` 選擇，對外只提供同一個 `FileSystem` 實作的建構函式。
+`unix` 與 `windows` 以 `#[cfg]` 選擇，對外只提供靜態工廠 `rosamta_platform::default_fs()`，回傳同時實作四個 trait 的平台型別。platform 不建立 `WriteLock`：它只實作 `FsLockAcquire::lock_exclusive`，回傳持有鎖定的 guard，`WriteLock` 由 core 的 `WriteLock::acquire` 建立（§4.10）。
 
 ### 3.4 實作對照
 
@@ -257,11 +259,12 @@ core 的 module 分成四層。依賴只能指向較低的層，或下表「可�
 | C3 `PlanItem` | 動作與處理方式為 enum；細化 `observation`、`desired` 與紀錄變更（§4.12） | 依觀測核對並寫入既有的期望內容，以型別表達保留原因與紀錄更新 |
 | C3 `ApplyReport` | `outcome()`、`failure`、`recovery`（§4.14） | core 計算批次結果；CLI 依 §9.7 決定 exit code |
 | C4 `Planner.targets` 與 `Planner.plan` | `TargetSet` 只含路徑資訊；`PlanInput` 提供已核對的規劃輸入 | 目標碰撞須在渲染前檢查（§4.6） |
-| C4 的 `FileSystem.prepare`、`Prepared.execute`、`Executed.confirm` | `prepare` 接收鎖定及具體的 `FsOp`；`confirm` 回傳 `OpOutcome` | 同步點落在各次呼叫之間，備份與快照也沿用同一操作契約（§4.10、§8.2） |
+| C4 `FileSystem` | 拆成 `FsObserve`、`FsLockProbe`、`FsLockAcquire`、`FsMutate` 四個 trait | 唯讀的服務只拿到 `FsObserve`，編譯期就呼叫不到寫入與鎖定的方法（§4.10） |
+| C4 的 `FileSystem.prepare`、`Prepared.execute`、`Executed.confirm` | `FsMutate::prepare` 接收 `BindProof` 及具體的 `FsOp`；`confirm` 回傳 `OpOutcome` | 同步點落在各次呼叫之間，備份與快照也沿用同一操作契約（§4.10、§8.2） |
 | C4 `RecoveryManager` | `begin` 接收狀態基準，`capture` 接收觀測，`finish` 結束成功批次；另有 `record`、`temp_name`、`clean_stale` | 快照要依觀測核對（A16）；回復要知道本批做過的每個操作 |
-| C4 `StateStore.commit(base, newState)` | `commit(lock, base, new, temp)` | 被取代的必須是載入的版本（A23） |
+| C4 `StateStore.commit(base, newState)` | `commit(bound, base, new, temp)` | 被取代的必須是載入的版本（A23） |
 | C4 `ApplyService` 的 `preview`、`apply` 與 `Executor.execute` | 只有 `apply` 要求 `&WriteLock`；`execute` 要求 `ApprovedPlan` | 預覽唯讀；只執行通過檢查的計畫 |
-| C4 `GitClient.clone_into(url, heldDir)` | `clone_into(url, dest)`，`dest` 由持有的目錄衍生 | 暫存目錄由 `FileSystem` 建立，才能核對身分（§6.3） |
+| C4 `GitClient.clone_into(url, heldDir)` | `clone_into(url, dest)`，`dest` 由持有的目錄衍生 | 暫存目錄由 `FsMutate` 建立，才能核對身分（§6.3） |
 
 ### 4.1 共通約定
 
@@ -355,7 +358,7 @@ impl HomePath {
 }
 ```
 
-`SourceRelPath::parse` 只接受以 `/` 分隔的相對路徑，不得含 `\`；去掉 `.` 與空元件，`..` 移除前一個元件，超出來源目錄時失敗（FR-MAN-005、04 §3.1）。元件的名稱限制與 §6.1 第 5 步相同，三個平台都檢查，來源目錄才能在三個平台使用。這是純文字的處理，實際讀取時路徑中的連結由 `FileSystem` 拒絕（§6.1）。
+`SourceRelPath::parse` 只接受以 `/` 分隔的相對路徑，不得含 `\`；去掉 `.` 與空元件，`..` 移除前一個元件，超出來源目錄時失敗（FR-MAN-005、04 §3.1）。元件的名稱限制與 §6.1 第 5 步相同，三個平台都檢查，來源目錄才能在三個平台使用。這是純文字的處理，實際讀取時路徑中的連結由 `FsObserve` 拒絕（§6.1）。
 
 **主機資訊**（`host`）：
 
@@ -376,12 +379,12 @@ impl HostContext {
 }
 ```
 
-**本節用到的後半介面**：`FileSystem` 的讀取、列出目錄、建立、取代與刪除，`Observation`（§6.3 的觀測），`WriteLock`（§6.7 的鎖定），`SyncHook`（§8.2），以及 `StateStore`、`StateLoadResult`、`TargetSet`、`ApplyPlan`，都在 §4.10–§4.12 定義。本節只依賴下列行為：
+**本節用到的後半介面**：`FsObserve` 的讀取與列出目錄，`FsMutate` 的建立、取代與刪除，`Observation`（§6.3 的觀測），`WriteLock` 與 `BoundFs`（§6.7 的鎖定），`SyncHook`（§8.2），以及 `StateStore`、`StateLoadResult`、`TargetSet`、`ApplyPlan`，都在 §4.10–§4.12 定義。本節只依賴下列行為：
 
 - 讀取：以 home 或來源目錄為起點，依 §6.1 走訪，只開啟一般檔案，回傳內容與觀測。路徑中有連結、檔案是連結或其他類型時失敗，並說明類型。
 - 列出目錄：回傳每個項目的名稱與類型，不跟隨連結。
 - 建立、取代、刪除：依 §6.3 綁定；取代時要求被取代的檔案仍是指定的觀測版本。
-- `WriteLock` 只能由取得鎖定的函式建立，持有到程序結束。
+- `WriteLock` 只能由 core 的 `WriteLock::acquire` 建立，持有到程序結束。寫入前以 `WriteLock::bind` 取得 `BoundFs`；只持有 `&dyn FsMutate` 而沒有鎖定時，無法呼叫任何寫入方法。
 
 ### 4.2 設定資料型別
 
@@ -591,10 +594,10 @@ impl Layout {
 **介面**：
 
 ```rust
-pub struct ConfigLoader<'a> { fs: &'a dyn FileSystem, host: &'a HostContext }
+pub struct ConfigLoader<'a> { fs: &'a dyn FsObserve, host: &'a HostContext }
 
 impl<'a> ConfigLoader<'a> {
-    pub fn new(fs: &'a dyn FileSystem, host: &'a HostContext) -> Self;
+    pub fn new(fs: &'a dyn FsObserve, host: &'a HostContext) -> Self;
 
     /// 讀取 <設定目錄>/local.toml。不存在時回傳空的本機設定。
     pub fn load_local(&self, config_dir: &HomePath, diags: &mut Diagnostics)
@@ -627,14 +630,14 @@ pub mod schema {
 
 `ConfigLoader` 以 `schema::keys` 判定不認得的鍵，並列出該位置可用的鍵（FR-MAN-029）；`schema` 子指令以同一份資料產生說明（IF-005、§9.9）。說明與實際接受的鍵因此出自同一個來源。
 
-呼叫順序：`load_layout` → `load`。`load_layout` 把 `Layout::config_dir` → `load_local` → `Layout::new` 的順序寫在一處，套用、管理與查詢都呼叫它；初始化的來源目錄可能由參數指定，另以 `load_local` 與 `Layout::with_source` 建立（§4.16）。`layout` 在第 0 層，不能使用 `config` 的 `LocalSettings` 與 `FileSystem`，所以 `Layout::new` 只接收 `source` 的值，只做文字的處理；三個目錄是否互相包含要依 §6.2 的位置鍵判定，由初始化負責（§5.2、§4.16）。
+呼叫順序：`load_layout` → `load`。`load_layout` 把 `Layout::config_dir` → `load_local` → `Layout::new` 的順序寫在一處，套用、管理與查詢都呼叫它；初始化的來源目錄可能由參數指定，另以 `load_local` 與 `Layout::with_source` 建立（§4.16）。`layout` 在第 0 層，不能使用 `config` 的 `LocalSettings`，也不讀取檔案，所以 `Layout::new` 只接收 `source` 的值，只做文字的處理；三個目錄是否互相包含要依 §6.2 的位置鍵判定，由初始化負責（§5.2、§4.16）。
 
 **前置條件**：會寫入的子指令已取得鎖定（§6.7），讀到的檔案在指令結束前不會被其他 rosamta 程序改寫。預覽與查詢不取得鎖定，讀到的是當下的檔案。
 
 **後置條件**：
 
 - 讀取規則依 §5.3：UTF-8、略過 BOM、解析前把 CRLF 轉成 LF、不認得的鍵是錯誤並列出可用的鍵、名稱依 §5.3 的格式。
-- 每個檔案經由 `FileSystem` 讀取並記錄觀測。manifest 與本機設定的文字與觀測保存在 `LoadedFile`，供 `ManifestService` 與初始化修改時確認版本（§6.3）。
+- 每個檔案經由 `FsObserve` 讀取並記錄觀測。manifest 與本機設定的文字與觀測保存在 `LoadedFile`，供 `ManifestService` 與初始化修改時確認版本（§6.3）。
 - 本機設定不存在時為空；`profile.toml` 不存在時 `Profile` 為空；`modules/` 不存在時沒有使用者模組；`manifest.toml` 不存在是錯誤（§5.4）。
 - `modules/` 依 §5.5 遞迴讀取所有 `*.toml`，其他副檔名略過。檔案依路徑排序後讀取，但結果與順序無關：同一模組在兩個檔案宣告是錯誤，不由順序決定。
 - 內建輸出依 §5.4 與覆寫合併：以屬性為單位，`target` 的表格形式依平台合併；`removed = true` 的內建輸出不進入 `Manifest::get`，只列在 `removed_builtins`（§5.13）。
@@ -772,10 +775,10 @@ impl References {
 /// 另有 host 的作業系統、主機名稱與本機標籤。
 pub struct TemplateValues { /* 模組 → 欄位 → Option<FieldValue>，以及 host */ }
 
-pub struct SourceLoader<'a> { fs: &'a dyn FileSystem, layout: &'a Layout, engine: &'a TemplateEngine }
+pub struct SourceLoader<'a> { fs: &'a dyn FsObserve, layout: &'a Layout, engine: &'a TemplateEngine }
 
 impl<'a> SourceLoader<'a> {
-    pub fn new(fs: &'a dyn FileSystem, layout: &'a Layout, engine: &'a TemplateEngine) -> Self;
+    pub fn new(fs: &'a dyn FsObserve, layout: &'a Layout, engine: &'a TemplateEngine) -> Self;
     /// 讀取並編譯範本，或讀取原樣複製的來源檔。
     pub fn load(&self, output: &OutputDefinition, diags: &mut Diagnostics) -> Checked<LoadedSource>;
     /// 只取得引用。原樣複製不開啟來源檔（04 A9），直接回傳空的引用。
@@ -957,12 +960,12 @@ impl TomlEditor {
 
 ```rust
 pub struct ManifestService<'a> {
-    fs: &'a dyn FileSystem, host: &'a HostContext, layout: &'a Layout,
+    fs: &'a dyn FsMutate, host: &'a HostContext, layout: &'a Layout,
     state: &'a StateStore<'a>, sync: &'a dyn SyncHook,
 }
 
 impl<'a> ManifestService<'a> {
-    pub fn new(fs: &'a dyn FileSystem, host: &'a HostContext, layout: &'a Layout,
+    pub fn new(fs: &'a dyn FsMutate, host: &'a HostContext, layout: &'a Layout,
                state: &'a StateStore<'a>, sync: &'a dyn SyncHook) -> Self;
     pub fn add(&self, lock: &WriteLock, req: AddRequest, diags: &mut Diagnostics)
         -> Checked<OperationResult>;
@@ -998,6 +1001,7 @@ pub struct OperationResult {
 
 **共同的後置條件**：
 
+- 每個方法先以 `lock.bind(fs)` 取得 `BoundFs`，所有寫入都經由它（§4.10）；`bind` 失敗時不改動任何檔案。
 - manifest 經由 `TomlEditor` 修改，再以 `parse_manifest` 解析修改後的文字；有錯誤時不寫入。這樣指令不會寫出自己無法讀取的 manifest。
 - manifest 依 §6.3 以「取代」寫入，被取代的必須是載入時的版本；使用者在指令執行期間修改了 manifest 時，指令失敗，保留使用者的版本。
 - 不改動任何目標檔。
@@ -1007,7 +1011,7 @@ pub struct OperationResult {
 1. 依 §6.1 把 `target` 轉成 `HomePath`。它必須在 home 內、不在保留位置（§5.2），而且是一般檔案，路徑中沒有連結。
 2. 任何有效輸出（包括內建輸出）在目前平台的目標與它的位置鍵相同時失敗，回報該輸出的名稱。
 3. 名稱：使用 `req.name`；未指定時取檔名，去掉開頭的 `.`，把不符合輸出名稱格式的字元換成 `-`，合併連續的 `-` 並去掉頭尾的 `-`，例如 `.gitconfig` 為 `gitconfig`、`init.lua` 為 `init-lua`；結果為空時用 `file`。名稱已被使用者輸出、內建輸出或已移除的內建輸出使用時，產生的名稱依序加上 `-2`、`-3`，到 `-99` 仍被占用就失敗；指定的名稱被占用時直接失敗。
-4. 經由 `FileSystem` 讀取目標的內容並記錄觀測，依 §5.4 在 `files/` 下以「建立」寫入副本，需要時建立上層目錄。預定位置被占用時，包括在最後一次確認後才被占用，改用下一個名稱（§6.3）。
+4. 經由 `FsObserve::read_file` 讀取目標的內容並記錄觀測，依 §5.4 在 `files/` 下以「建立」寫入副本，需要時建立上層目錄。預定位置被占用時，包括在最後一次確認後才被占用，改用下一個名稱（§6.3）。
 5. 在 manifest 結尾新增 `[outputs.<名稱>]`，寫入 `copy` 與目前平台的 `target.<平台>`，路徑以 `~/` 開頭、以 `/` 分隔。只寫目前平台：檔案只在這個平台確認過，其他平台的路徑可能不同；在其他平台啟用時，FR-MAN-008 會指出缺少的目標路徑。
 6. 取代 manifest。失敗時依 §6.3 刪除本次建立的副本。
 
@@ -1061,7 +1065,7 @@ pub struct OperationResult {
 
 ```rust
 pub struct QueryService<'a> {
-    fs: &'a dyn FileSystem, host: &'a HostContext, layout: &'a Layout,
+    fs: &'a dyn FsObserve, host: &'a HostContext, layout: &'a Layout,
     config: &'a EffectiveConfig, local: &'a LocalSettings,
     values: &'a ResolvedValues, sources: &'a SourceLoader<'a>,
 }
@@ -1121,15 +1125,15 @@ pub struct ResolvedValueDescription {
 - `find_outputs` 對有效 manifest 中的**每一個**輸出取得引用，不論是否啟用、是否有目前平台的目標（FR-QRY-004）。原樣複製不開啟來源檔。範本無法讀取或編譯時，該輸出列在 `undetermined`，並回報錯誤，結果不會被當成完整的答案。模組或欄位沒有宣告時失敗。
 - `describe_output` 以名稱查詢時回傳一項。以路徑查詢時，把路徑依 §6.1 轉成 home 內的路徑，再依 §6.2 的位置鍵與每個輸出在目前平台的目標比較，列出所有相符的輸出（碰撞時可能不只一個）；沒有相符的輸出時失敗。比較時走訪目錄但不開啟檔案。
 - `describe_value` 回傳 `ValueResolver` 的結果與欄位宣告的位置。欄位在同一層級重複時，回報 `values.duplicate` 的錯誤，不給最終值。
-- 所有方法只使用 `FileSystem` 的讀取與列出目錄，不清理殘留檔案（§6.5）。
+- 只持有 `FsObserve`，編譯期就無法呼叫寫入或鎖定的方法（FR-QRY-006）；不清理殘留檔案（§6.5）。
 
 **錯誤**：`query.unknown-module`、`query.unknown-field`、`query.unknown-output`（列出相近的名稱）、`query.no-match`（沒有輸出以該路徑為目標）、`query.path`（路徑不在 home 內或無法轉換），以及 §4.5 的 `template.*`。
 
 **隱藏的設計決定**：路徑查詢的比對方式；引用無法判定時的處理。
 
-### 4.10 FileSystem 與同步點
+### 4.10 檔案系統 trait、鎖定與同步點
 
-`fs` module 定義檔案系統的 trait、觀測與位置鍵的型別、鎖定，以及同步點。平台的實作在 `rosamta-platform`（§3.3），core 只認得這裡的型別。
+`ports` module 定義檔案系統的四個 trait、觀測與位置鍵的型別、鎖定與綁定，以及同步點。平台的實作在 `rosamta-platform`（§3.3），core 只認得這裡的型別。
 
 **檔案身分與觀測**：
 
@@ -1186,7 +1190,7 @@ pub struct FileChange { pub at: HomePath, pub kind: ChangeKind }
 pub enum ChangeKind { Created, Modified, Removed }
 ```
 
-`Observation` 只能由 `FileSystem` 產生，或由 `fs` module 依已有的觀測推導，例如「本批建立的目錄」（見下方的綁定操作）。§5.11 的判定以它為輸入，單元測試以 `pub(crate)` 的建構函式直接建立（§8.1）。
+`Observation` 只能由檔案系統的 trait 產生，或由 `ports` module 依已有的觀測推導，例如「本批建立的目錄」（見下方的綁定操作）。§5.11 的判定以它為輸入，單元測試以 `pub(crate)` 的建構函式直接建立（§8.1）。
 
 **位置鍵**（§6.2）：
 
@@ -1200,35 +1204,55 @@ impl LocationKey {
 
 `relation` 依 §6.2 判定：兩者最深的已存在元件身分相同，而且其後的名稱相同時為 `Same`；一個位於另一個之內時為 `Ancestor` 或 `Descendant`。名稱是否轉成小寫，在建立位置鍵時依目錄是否區分大小寫決定，比較時不再處理。
 
-**介面**：
+**介面**：檔案系統依使用者分成四個 trait（ISP）。
 
 ```rust
-pub trait FileSystem {
-    // 唯讀：走訪不跟隨連結（§6.1），不需要鎖定
+/// 唯讀的觀測：走訪不跟隨連結（§6.1），沒有寫入與鎖定的能力。
+pub trait FsObserve {
     fn inspect(&self, at: &HomePath, content: Content) -> Result<FileInspection, FsError>;
     fn list_dir(&self, at: &HomePath) -> Result<Vec<DirEntry>, FsError>;
     fn location_key(&self, at: &HomePath) -> Result<LocationKey, FsError>;
     fn case_sensitive(&self, dir: &HomePath) -> Result<bool, FsError>;
     /// 走訪 at 之下的整個目錄樹。走訪經由從 home 起持有的 handle，結束時依 §6.3 步驟 4 確認路徑仍通往 at。
     fn list_tree(&self, at: &HomePath) -> Result<TreeListing, FsError>;
-    /// 從 home 走訪到 expect 的目錄，核對每一層的身分，持有每一層的 handle 直到 drop（§6.3 初始化）。
-    fn hold_dir<'a>(&'a self, lock: &'a WriteLock, expect: &Observation) -> Result<Box<dyn HeldDir + 'a>, FsError>;
     /// 讀取一般檔案的綁定版本：prepare 走訪並核對類型，execute 經由持有的 handle 開檔讀取，
     /// confirm 重新走訪（§6.3）。其他類型以 FsErrorKind::NotRegular 失敗。
     fn prepare_read<'a>(&'a self, at: &HomePath) -> Result<Box<dyn Prepared + 'a>, FsError>;
     /// prepare_read 的三次呼叫連續執行，中間沒有同步點。
     fn read_file(&self, at: &HomePath) -> Result<(Vec<u8>, Observation), FsError> { /* … */ }
+}
 
-    // 程式自己的目錄與鎖定（§5.1、§6.7）
-    fn ensure_private_dir(&self, at: &HomePath) -> Result<(), FsError>;
-    fn lock(&self, file: &HomePath) -> Result<Box<dyn LockGuard>, FsError>;
-    /// 與 at 同一目錄的暫存檔名稱：.<名稱>.rosamta-tmp.<程序編號>.<序號>（§5.1）。
-    fn temp_name(&self, at: &HomePath) -> HomePath;
+/// 不寫入的指令探測鎖定的狀態（§6.7）。不建立狀態目錄，也不建立鎖定檔。
+pub trait FsLockProbe {
+    fn probe(&self, state_dir: &HomePath) -> Result<LockProbe, FsError>;
+}
+pub enum LockProbe {
+    Absent,        // 鎖定檔不存在：還沒有任何寫入的指令執行過
+    Free,          // 鎖定檔存在，沒有程序持有獨占鎖定
+    HeldByWriter,  // 另一個程序正在執行會寫入的子指令
+}
+
+/// 實作的身分，供 WriteLock::bind 核對（見下方）。
+pub trait FsIdentity { fn instance(&self) -> &InstanceToken; }
+
+/// 只有 core 的 WriteLock::acquire 呼叫（§11.3 檢查）。
+pub trait FsLockAcquire: FsIdentity {
+    /// 依 §5.1 以私有權限建立缺少的 state_dir，再取得 <state_dir>/lock 的獨占鎖定，不等待（§6.7）。
+    fn lock_exclusive(&self, state_dir: &HomePath) -> Result<Box<dyn LockGuard>, FsError>;
+}
+
+/// 會改變檔案的操作。每個方法都要求 BindProof，只能經由 WriteLock::bind 取得。
+pub trait FsMutate: FsObserve + FsIdentity {
+    /// 程式自己的目錄（§5.1）。
+    fn ensure_private_dir(&self, proof: &BindProof<'_>, at: &HomePath) -> Result<(), FsError>;
+    /// 從 home 走訪到 expect 的目錄，核對每一層的身分，持有每一層的 handle 直到 drop（§6.3 初始化）。
+    fn hold_dir<'a>(&'a self, proof: &BindProof<'_>, expect: &Observation) -> Result<Box<dyn HeldDir + 'a>, FsError>;
     /// 附加一行到 journal（§6.5）並 fsync。
-    fn append_line(&self, lock: &WriteLock, file: &HomePath, line: &str) -> Result<(), FsError>;
-
-    // 綁定的操作（§6.3）：三次呼叫
-    fn prepare<'a>(&'a self, lock: &'a WriteLock, op: FsOp<'a>) -> Result<Box<dyn Prepared + 'a>, FsError>;
+    fn append_line(&self, proof: &BindProof<'_>, file: &HomePath, line: &str) -> Result<(), FsError>;
+    /// 綁定的操作（§6.3）：三次呼叫。
+    fn prepare<'a>(&'a self, proof: &BindProof<'_>, op: FsOp<'a>) -> Result<Box<dyn Prepared + 'a>, FsError>;
+    /// 與 at 同一目錄的暫存檔名稱：.<名稱>.rosamta-tmp.<程序編號>.<序號>（§5.1）。
+    fn raw_temp_name(&self, proof: &BindProof<'_>, at: &HomePath) -> HomePath;
 }
 
 pub trait Prepared { fn execute(self: Box<Self>) -> Result<Box<dyn Executed>, FsError>; }
@@ -1244,7 +1268,16 @@ pub trait Executed { fn confirm(self: Box<Self>) -> Result<OpOutcome, FsError>; 
 pub trait LockGuard {}
 ```
 
-修改輸出、狀態及設定的方法要求 `&WriteLock`。建立程式私有目錄的 `ensure_private_dir` 與取得鎖定的 `lock` 不要求預先持有鎖定，因為 `WriteLock::acquire` 必須先準備狀態目錄與其中的鎖定檔（§6.7）。唯讀指令不進入鎖定或目錄準備流程（FR-PLN-004、FR-QRY-006）。
+四個 trait 的使用者：
+
+| trait | 使用者 | 理由 |
+| --- | --- | --- |
+| `FsObserve` | `ConfigLoader`、`SourceLoader`、`Planner`、`QueryService`、`StateStore::load` | 只讀取。拿不到寫入與鎖定的方法，預覽與查詢的唯讀要求由編譯器檢查（FR-PLN-004、FR-QRY-006） |
+| `FsLockProbe` | `RecoveryManager::report_stale` | 不寫入的指令要分辨殘留的批次與正在執行的批次，又不能建立鎖定檔（§4.13、§6.7） |
+| `FsLockAcquire` | `WriteLock::acquire` | 鎖定檔在狀態目錄中，取得鎖定前必須先建立狀態目錄；這是唯一不要求鎖定就能建立目錄的方法 |
+| `FsMutate` | `ApplyService`、`Executor`、`RecoveryManager`、`StateStore::commit`、`ManifestService`、`InitializationService` | 會寫入。繼承 `FsObserve`，寫入端也能讀取 |
+
+platform 的實作與 testkit 的 `FaultFs`、`RecordingFs` 都實作全部四個 trait；服務只接收自己需要的那一個。
 
 **綁定的操作**：每個操作分成三次呼叫，對應 §6.3 的步驟。core 在呼叫之間到達同步點（§8.2）：
 
@@ -1294,7 +1327,7 @@ pub struct SecurityInfo { /* Linux 與 macOS 的權限位元，或 Windows 的 D
 
 `expect` 的父目錄可以是本批建立的目錄：`CreateDir` 的 `OpOutcome::result` 帶有新目錄的身分，`Observation::under(&created, name)` 以它推導子項目的預期觀測。這就是 §6.3 步驟 1「本批建立的目錄，以建立時記下的身分核對」。
 
-**前置條件**：`HomePath` 已依 §6.1 正規化。`temp` 由 `temp_name` 取得；批次中的暫存檔名稱已先寫入 journal（§6.5）。
+**前置條件**：`HomePath` 已依 §6.1 正規化。`temp` 由 `RecoveryManager::temp_name` 取得，它內部呼叫 `raw_temp_name`；批次中的暫存檔名稱已先寫入 journal（§6.5）。
 
 **後置條件**：
 
@@ -1320,6 +1353,7 @@ pub enum FsErrorKind {
     Stale(StaleWhat),       // 觀測失效（§6.3）
     AlreadyExists,          // 不覆蓋的建立或改名遇到既有項目（A15、A22）
     Locked,                 // 另一個程序持有鎖定（§6.7）
+    ForeignLock,            // 鎖定屬於另一個實作（WriteLock::bind）
     PermissionDenied,
     NoSpace,
     CrossDevice,            // hard link 無法跨檔案系統
@@ -1356,19 +1390,47 @@ pub enum OpKind {
 }
 ```
 
-**鎖定**（§6.7）：
+**鎖定與綁定**（§6.7）：
 
 ```rust
-pub struct WriteLock { /* LockGuard，持有到程序結束 */ }
+/// 一次執行內唯一的實例編號，由 core 以單調遞增的計數器配給；不實作 Clone。
+pub struct InstanceToken { id: NonZeroU64 }
+impl InstanceToken { pub fn new() -> Self; }
+
+/// 寫入的證明。欄位私有，只有 WriteLock::bind 能建立，借用該 WriteLock。
+pub struct BindProof<'a> { _bound: PhantomData<&'a ()> }
+
+/// 不實作 Clone，也不是 Send、Sync；沒有公開的建構函式，持有到程序結束。
+pub struct WriteLock { instance_id: NonZeroU64, _guard: Box<dyn LockGuard>, _local: PhantomData<*const ()> }
 impl WriteLock {
-    /// 建立狀態目錄（§5.1），再取得 <狀態目錄>/lock 的獨占鎖定，不等待。
-    pub fn acquire(fs: &dyn FileSystem, state_dir: &HomePath, diags: &mut Diagnostics) -> Checked<WriteLock>;
+    /// 呼叫 fs.lock_exclusive，記下 fs 的 InstanceToken。
+    pub fn acquire(fs: &dyn FsLockAcquire, state_dir: &HomePath, diags: &mut Diagnostics) -> Checked<WriteLock>;
+    /// fs 的 InstanceToken 與取得鎖定時記下的不同時，回傳 FsErrorKind::ForeignLock。
+    pub fn bind<'a>(&'a self, fs: &'a dyn FsMutate) -> Result<BoundFs<'a>, FsError>;
+}
+
+/// 綁定後的檔案系統。提供 FsMutate 的寫入方法，呼叫時自動轉交自己的 proof。
+pub struct BoundFs<'a> { fs: &'a dyn FsMutate, proof: BindProof<'a> }
+impl<'a> BoundFs<'a> {
+    pub fn observe(&self) -> &'a dyn FsObserve;
+    pub fn ensure_private_dir(&self, at: &HomePath) -> Result<(), FsError>;
+    pub fn hold_dir(&self, expect: &Observation) -> Result<Box<dyn HeldDir + 'a>, FsError>;
+    pub fn append_line(&self, file: &HomePath, line: &str) -> Result<(), FsError>;
+    pub fn prepare<'b>(&'b self, op: FsOp<'b>) -> Result<Box<dyn Prepared + 'b>, FsError>;
+    pub fn raw_temp_name(&self, at: &HomePath) -> HomePath;
 }
 ```
 
-`WriteLock` 沒有其他建構函式，也不實作 `Clone`。執行檔對會寫入的子指令，在讀取任何設定之前呼叫 `acquire`，接著呼叫 `RecoveryManager::clean_stale`（§4.13）。
+`WriteLock` 只有 core 的 `acquire` 能建立，platform 只回傳 `LockGuard`。寫入要經過兩道檢查：
 
-**錯誤**：`FsError` 不是診斷；呼叫它的類別把它轉成自己的代碼，例如 `config.read-failed`、`template.read-failed`。本節只產生 `lock.busy`（另一個 rosamta 程序正在執行，附鎖定檔的路徑）與 `lock.failed`（建立狀態目錄或開啟鎖定檔失敗）。
+- **有鎖定才能寫入**：`FsMutate` 的每個方法都要求 `&BindProof`，而 `BindProof` 只能由 `WriteLock::bind` 建立。只持有 `&dyn FsMutate` 的程式，例如 `ApplyService::preview`，取不到 `BindProof`，編譯期就無法呼叫任何寫入方法。core 中會寫入的類別都接收 `&BoundFs`，不直接接收 `BindProof`。
+- **鎖定屬於同一個實作**：`bind` 比較 `fs.instance()` 與取得鎖定時記下的 `InstanceToken`，不同時回傳 `ForeignLock`，不能拿 A 的鎖定寫入 B。`InstanceToken` 由計數器配給，不使用物件的位址，所以物件搬移或位址被重複使用都不會誤判。testkit 的 `FaultFs`、`RecordingFs` 包裝其他實作時，`instance()` 回傳被包裝者的 token，包裝後仍能與原本的鎖定綁定（§8.3）。
+
+這兩道檢查防的是誤用：忘記取得鎖定、把鎖定用在另一個實作上。在同一個程序內刻意實作假的 trait 來偽造，不在防範的範圍內；§11.3 另以測試限制只有 platform 與 testkit 能實作 `FsLockAcquire` 與 `FsIdentity`。
+
+執行檔對會寫入的子指令，在讀取任何設定之前呼叫 `acquire`，接著以 `bind` 取得 `BoundFs`，呼叫 `RecoveryManager::clean_stale`（§4.13）。不寫入的子指令不呼叫 `acquire`，只以 `FsLockProbe` 探測（§6.7）。
+
+**錯誤**：`FsError` 不是診斷；呼叫它的類別把它轉成自己的代碼，例如 `config.read-failed`、`template.read-failed`。本節只產生 `lock.busy`（另一個 rosamta 程序正在執行，附鎖定檔的路徑）、`lock.failed`（建立狀態目錄或開啟鎖定檔失敗）與 `lock.apply-in-progress`（不寫入的指令探測到另一個程序正在寫入，§4.13）。`ForeignLock` 表示程式本身的錯誤（執行檔只會把同一個實作交給 `acquire` 與 `bind`），呼叫端以 `lock.failed` 回報。
 
 **隱藏的設計決定**：走訪與綁定的系統呼叫、各平台的檔案身分、交換不支援時的退回方式、暫存檔的命名、hard link 失敗時改用複製的判斷、DACL 的複製，以及鎖定的實作。這些都在 platform 中，core 只看到上面的型別。
 
@@ -1411,18 +1473,20 @@ pub enum StateLoadResult {
 pub struct LoadedState { pub file: StateFile, pub observation: Observation }
 ```
 
+`StateStore` 本身只持有 `FsObserve`：預覽也要載入狀態檔，卻不能寫入。寫入由 `commit` 的 `bound` 提供，沒有鎖定就無法提交。
+
 C3 的 `StateFile` 與 03 C4 的 `StateLoadResult` 在此成為具體型別。03 把「不存在」列為一種結果；這裡併入 `Loaded`，以 `observation` 區分：兩者在規劃時的處理相同（REL-003），差別只在提交時用建立還是取代。
 
 **介面**：
 
 ```rust
-pub struct StateStore<'a> { fs: &'a dyn FileSystem, layout: &'a Layout, sync: &'a dyn SyncHook }
+pub struct StateStore<'a> { fs: &'a dyn FsObserve, layout: &'a Layout, sync: &'a dyn SyncHook }
 
 impl<'a> StateStore<'a> {
-    pub fn new(fs: &'a dyn FileSystem, layout: &'a Layout, sync: &'a dyn SyncHook) -> Self;
+    pub fn new(fs: &'a dyn FsObserve, layout: &'a Layout, sync: &'a dyn SyncHook) -> Self;
     pub fn load(&self) -> StateLoadResult;
     /// 寫入 new；被取代的必須是 base（A23）。回傳新的基準，供同一個指令的下一次提交使用。
-    pub fn commit(&self, lock: &WriteLock, base: &LoadedState, new: &StateFile, temp: &HomePath)
+    pub fn commit(&self, bound: &BoundFs<'_>, base: &LoadedState, new: &StateFile, temp: &HomePath)
         -> Result<LoadedState, FsError>;
     pub fn path(&self) -> HomePath;
 }
@@ -1432,7 +1496,7 @@ impl<'a> StateStore<'a> {
 
 **後置條件**：
 
-- `load` 經由 `FileSystem::prepare_read` 讀取，在 `prepare_read` 與 `execute` 之間到達 `BeforeCapture`（`StateLoad`），A20 的第一列以此注入。載入規則依 §5.10：不存在時為空的 `Loaded`；損毀與較新的版本分開回報，都不會被當成空紀錄（REL-004）。
+- `load` 經由 `FsObserve::prepare_read` 讀取，在 `prepare_read` 與 `execute` 之間到達 `BeforeCapture`（`StateLoad`），A20 的第一列以此注入。載入規則依 §5.10：不存在時為空的 `Loaded`；損毀與較新的版本分開回報，都不會被當成空紀錄（REL-004）。
 - `commit`：`base` 為 `Missing` 時以 `CreateFile`，否則以 `ReplaceFile` 寫入，`expect` 是 `base.observation`（§6.3）。權限為 `Declared(0o600)`；Windows 繼承狀態目錄的 DACL（§6.4）。在 `BeforeOperation`、`AfterOperation`（`StateCommit`）到達同步點。`written` 與 `new.to_bytes()` 的 SHA-256 不同時，視為寫入失敗。
 - 相同的狀態是相同的位元組（§5.10）。`commit` 不比較新舊內容；是否需要提交由呼叫端決定（§4.14）。
 
@@ -1447,10 +1511,10 @@ impl<'a> StateStore<'a> {
 **介面**（`plan`）：
 
 ```rust
-pub struct Planner<'a> { fs: &'a dyn FileSystem, host: &'a HostContext, layout: &'a Layout }
+pub struct Planner<'a> { fs: &'a dyn FsObserve, host: &'a HostContext, layout: &'a Layout }
 
 impl<'a> Planner<'a> {
-    pub fn new(fs: &'a dyn FileSystem, host: &'a HostContext, layout: &'a Layout) -> Self;
+    pub fn new(fs: &'a dyn FsObserve, host: &'a HostContext, layout: &'a Layout) -> Self;
     /// 不需要渲染的目標集合，給 PreflightChecker::check_targets（§4.6）。
     pub fn targets(&self, config: &EffectiveConfig, enabled: &EnabledOutputs) -> TargetSet;
     pub fn plan(&self, input: &PlanInput, diags: &mut Diagnostics) -> Checked<ApplyPlan>;
@@ -1560,7 +1624,7 @@ C3 的 `action`、`disposition` 在本節以 enum 表示，保留原因隨 `Reta
 
 **後置條件**：
 
-- `targets`：每個啟用、在 manifest 中、有目前平台 `target` 且能展開的輸出一項。無法展開的不列入，由 `check_inputs` 回報。`key` 經由 `FileSystem::location_key` 取得；上層目錄是連結時為 `LinkInPath`，`check_targets` 回報 `preflight.linked-parent`，其他走訪錯誤回報 `preflight.target-path`。保留位置來自 `Layout::reserved`。
+- `targets`：每個啟用、在 manifest 中、有目前平台 `target` 且能展開的輸出一項。無法展開的不列入，由 `check_inputs` 回報。`key` 經由 `FsObserve::location_key` 取得；上層目錄是連結時為 `LinkInPath`，`check_targets` 回報 `preflight.linked-parent`，其他走訪錯誤回報 `preflight.target-path`。保留位置來自 `Layout::reserved`。
 - 期望內容：範本以 `render` 渲染，原樣複製使用 `LoadedSource::Verbatim` 的位元組。`metadata().mode` 只在輸出宣告了權限，而且平台是 Linux 或 macOS 時有值（§5.10）。渲染錯誤記在 `diags`，該輸出不進入計畫，`plan` 回傳 `Err`。
 - 觀測：每個啟用輸出的目標與每筆紀錄的目標各觀測一次（`inspect`）。`keep_current` 為 `false` 時不保留內容，只計算 SHA-256。
 - 紀錄的比對：每筆紀錄的 `target` 轉成位置鍵（§6.2），與啟用輸出的位置鍵比較；`Same` 的紀錄是該輸出的紀錄，**不論名稱是否相同**。輸出改名而目標不變時，紀錄沿用，不清除後重建；名稱的更新見下面的 `Rename`。比對後，依 §5.11 的「紀錄位置確認」檢查父目錄的 `PersistentId`。位置鍵相同的紀錄超過一筆時，全部視為位置無法確認。
@@ -1574,7 +1638,7 @@ C3 的 `action`、`disposition` 在本節以 enum 表示，保留原因隨 `Reta
 - 嚴格模式：drift 衝突一律為 `Retain(DriftConflict)`，不套用 `choices`（03 §12「嚴格模式與 exit code」），`strict_blocked()` 為 `true`。
 - `Selector::Path` 以位置鍵與項目比較。沒有比對到任何 drift 衝突（`drift`）或已修改的舊輸出（`delete_modified`）時，回報警告 `apply.choice-unmatched`。同一個項目同時被指定覆寫與接受時，回報錯誤 `apply.choice-conflict`；`All` 與 `Path` 都指定時，`Path` 優先。
 - 順序：先列清除項目，再列啟用輸出，各自依 `target` 排序。清除在前，舊輸出刪除後空出的路徑才能給新輸出使用。新目標的某一層上層是本批要刪除的舊輸出時，該項目的觀測改為「從那一層起不存在」；上層是其他非目錄的項目（`blocker`）時，`check_plan` 回報 `preflight.unsupported-type`。
-- `Planner` 只使用 `FileSystem` 的唯讀方法。
+- `Planner` 只持有 `FsObserve`，編譯期就無法寫入（FR-PLN-004）。
 
 **錯誤**：`template.render`（§4.5）；`apply.choice-conflict`、`apply.choice-unmatched`（警告）；觀測時的讀取失敗為 `plan.inspect-failed`，附路徑與作業系統的錯誤。
 
@@ -1587,13 +1651,12 @@ C3 的 `action`、`disposition` 在本節以 enum 表示，保留原因隨 `Reta
 **介面**（`recovery`）：
 
 ```rust
-pub struct RecoveryManager<'a> { /* fs、layout、sync、批次目錄、journal、已完成的操作 */ }
+pub struct RecoveryManager<'a> { /* bound、layout、sync、批次目錄、journal、已完成的操作 */ }
 
 impl<'a> RecoveryManager<'a> {
     /// §6.6 步驟 1：選定批次編號、建立 txn/<批次編號>/，狀態檔存在時擷取它的快照。
-    pub fn begin(fs: &'a dyn FileSystem, layout: &'a Layout, sync: &'a dyn SyncHook,
-                 lock: &'a WriteLock, started_at: SystemTime, state: &LoadedState)
-        -> Result<Self, FsError>;
+    pub fn begin(bound: &'a BoundFs<'a>, layout: &'a Layout, sync: &'a dyn SyncHook,
+                 started_at: SystemTime, state: &LoadedState) -> Result<Self, FsError>;
     pub fn batch(&self) -> &BatchId;
     /// 取得暫存檔名稱，先附加到 journal（§6.5）。
     pub fn temp_name(&mut self, at: &HomePath) -> Result<HomePath, FsError>;
@@ -1606,9 +1669,10 @@ impl<'a> RecoveryManager<'a> {
     pub fn finish(self, diags: &mut Diagnostics);
 
     /// 取得鎖定後、規劃前，清理殘留的批次目錄（§6.5）。由執行檔呼叫。
-    pub fn clean_stale(fs: &dyn FileSystem, host: &HostContext, lock: &WriteLock, diags: &mut Diagnostics);
+    pub fn clean_stale(bound: &BoundFs<'_>, host: &HostContext, diags: &mut Diagnostics);
     /// 不取得鎖定的指令：只提示殘留的批次目錄，不刪除。
-    pub fn report_stale(fs: &dyn FileSystem, host: &HostContext, diags: &mut Diagnostics);
+    pub fn report_stale(fs: &dyn FsObserve, probe: &dyn FsLockProbe, host: &HostContext,
+                        diags: &mut Diagnostics);
 }
 
 pub enum Done {
@@ -1642,10 +1706,11 @@ pub struct RecoveryFailure {
 - `capture` 以 `FsOp::Capture` 寫入 `txn/<批次編號>/<序號>`，比較 `CaptureInfo::sha256` 與 `expect` 的版本，再 `confirm`。三步都通過才回傳 `SnapshotId`；版本不符時刪除副本，回傳觀測失效（A16）。
 - `rollback` 依 §6.6 的回復表，以與 `record` 相反的順序處理每一個 `Done`，最後處理狀態檔。到達 `BeforeRollback` 一次，每個操作在 `BeforeOperation`、`AfterOperation`（`Revert*`、`StateRollback`）到達同步點。使用快照前，以 `Source::Snapshot` 邊讀邊核對 SHA-256（A16）。一項失敗時記下原因，繼續下一項（04 §3.3）。回復成功的接管項目，刪除它的備份；無法回復的，保留備份並列在 `RecoveryFailure::backup`（§5.12）。
 - `rollback` 與 `finish` 都依 §6.5 清理 journal 中的暫存檔與批次目錄，`rollback` 另外移除變空的 `backups/<批次編號>/`。清理失敗只以警告 `apply.cleanup` 回報，不改變結果（04 §3.3）。
+- `report_stale` 只有 `FsObserve` 與 `FsLockProbe`，不會建立或刪除任何東西。它先以 `probe` 探測鎖定：`HeldByWriter` 時另一個程序正在執行，`txn/` 中的批次目錄可能屬於它，不當作殘留，改回報警告 `lock.apply-in-progress`；`Absent` 或 `Free` 時才把批次目錄列為殘留。
 - `clean_stale` 與 `report_stale` 以 `Layout::state_dir`、`Layout::config_dir` 與 `Layout::txn_root` 找出位置，不需要來源目錄，所以初始化在決定來源目錄之前也能呼叫。
 - `clean_stale` 依每個殘留批次目錄中的 journal 清理（§6.5），以警告 `apply.stale-batch` 說明該批次沒有正常結束。狀態目錄與設定目錄最上層、名稱含 `.rosamta-tmp.` 的項目，是管理與初始化留下的暫存檔，一併刪除；來源目錄中的不刪除，因為來源目錄由使用者以 git 管理，這類檔案會出現在 `git status` 中。
 
-**錯誤**：`begin`、`temp_name`、`capture` 回傳 `FsError`，觀測失效為 `FsErrorKind::Stale`，由 `Executor` 加上項目轉成 `ExecError`（§4.14）。`ExecError` 定義在 `exec`，而 `exec` 依賴 `recovery`，`recovery` 因此不使用它。`RecoveryFailureKind` 的每個值有固定的字串：`recovery.changed`（回復前的核對不符）、`recovery.snapshot-mismatch`、`recovery.occupied`（位置已被占用，A22）、`recovery.failed`（附作業系統的錯誤）。警告：`apply.cleanup`、`apply.stale-batch`。
+**錯誤**：`begin`、`temp_name`、`capture` 回傳 `FsError`，觀測失效為 `FsErrorKind::Stale`，由 `Executor` 加上項目轉成 `ExecError`（§4.14）。`ExecError` 定義在 `exec`，而 `exec` 依賴 `recovery`，`recovery` 因此不使用它。`RecoveryFailureKind` 的每個值有固定的字串：`recovery.changed`（回復前的核對不符）、`recovery.snapshot-mismatch`、`recovery.occupied`（位置已被占用，A22）、`recovery.failed`（附作業系統的錯誤）。警告：`apply.cleanup`、`apply.stale-batch`、`lock.apply-in-progress`。
 
 **隱藏的設計決定**：快照的命名與保存位置；journal 的格式；回復的順序；備份在回復後的處理。
 
@@ -1660,11 +1725,11 @@ pub struct RecoveryFailure {
 pub struct ApprovedPlan(ApplyPlan);
 
 pub struct Executor<'a> {
-    fs: &'a dyn FileSystem, layout: &'a Layout, sync: &'a dyn SyncHook, state: &'a StateStore<'a>,
+    fs: &'a dyn FsMutate, layout: &'a Layout, sync: &'a dyn SyncHook, state: &'a StateStore<'a>,
 }
 
 impl<'a> Executor<'a> {
-    pub fn new(fs: &'a dyn FileSystem, layout: &'a Layout, sync: &'a dyn SyncHook,
+    pub fn new(fs: &'a dyn FsMutate, layout: &'a Layout, sync: &'a dyn SyncHook,
                state: &'a StateStore<'a>) -> Self;
     pub fn execute(&self, lock: &WriteLock, plan: ApprovedPlan, started_at: SystemTime,
                    diags: &mut Diagnostics) -> ApplyReport;
@@ -1729,6 +1794,7 @@ pub enum ExecErrorKind {
 
 **後置條件**：
 
+- 先以 `lock.bind(fs)` 取得 `BoundFs`，之後的寫入、`RecoveryManager` 與 `StateStore::commit` 都使用它；`bind` 失敗時不改動任何檔案。
 - 依 §6.6 的六個步驟。計畫有要改動的目標或要提交狀態時才呼叫 `RecoveryManager::begin`；否則直接執行步驟 3 與 5。
 - 新的狀態從 `plan.state()` 複製，依每個 `Done` 項目的 `RecordChange` 修改：`Rename` 只把 `record_before` 的名稱改成本項目的輸出名稱，其他欄位不變；`Remove` 刪除 `record_before`；`Put` 刪除 `record_before`，再加入新紀錄，名稱與目標是本項目的，`parent` 取自操作後（或規劃時，若沒有操作）父目錄的 `PersistentId`。保留的項目不改紀錄（FR-APL-009）。新狀態與載入時的位元組相同時不提交。
 - 步驟 3、5 的核對以 `inspect` 進行：寫入的項目核對身分與 `written`；刪除的項目核對仍不存在，父目錄相同；其他項目核對身分、版本與宣告的權限仍與 `observation` 相同。狀態檔核對身分與版本。
@@ -1746,10 +1812,10 @@ pub enum ExecErrorKind {
 **介面**（`apply`）：
 
 ```rust
-pub struct ApplyService<'a> { fs: &'a dyn FileSystem, host: &'a HostContext, sync: &'a dyn SyncHook }
+pub struct ApplyService<'a> { fs: &'a dyn FsMutate, host: &'a HostContext, sync: &'a dyn SyncHook }
 
 impl<'a> ApplyService<'a> {
-    pub fn new(fs: &'a dyn FileSystem, host: &'a HostContext, sync: &'a dyn SyncHook) -> Self;
+    pub fn new(fs: &'a dyn FsMutate, host: &'a HostContext, sync: &'a dyn SyncHook) -> Self;
     /// 預覽與摘要（FR-QRY-005）。不取得鎖定，不寫入任何檔案。
     pub fn preview(&self, req: &ApplyRequest, diags: &mut Diagnostics) -> Checked<ApplyPlan>;
     pub fn apply(&self, lock: &WriteLock, req: &ApplyRequest, diags: &mut Diagnostics) -> Checked<ApplyReport>;
@@ -1762,7 +1828,7 @@ pub struct ApplyRequest {
 }
 ```
 
-C4 的 `preview` 與 `apply` 分開，只有套用要求 `&WriteLock`，預覽因此無法寫入（§4.10）。`started_at` 由呼叫端傳入，core 不讀取系統時間，測試可以指定（§8.1）。
+C4 的 `preview` 與 `apply` 分開，只有套用要求 `&WriteLock`。`ApplyService` 雖然持有 `&dyn FsMutate`，預覽沒有 `WriteLock` 就取不到 `BindProof`，編譯期就無法呼叫任何寫入方法（§4.10）。`started_at` 由呼叫端傳入，core 不讀取系統時間，測試可以指定（§8.1）。
 
 **流程**：兩個方法共用第 1–8 步：
 
@@ -1783,7 +1849,7 @@ C4 的 `preview` 與 `apply` 分開，只有套用要求 `&WriteLock`，預覽�
 
 - 預覽、摘要與套用使用同一個 `Planner` 與同一組 `Choices`，所以在 FR-PLN-006 的條件下，套用的項目與動作與預覽相同。
 - 第 6 步的錯誤在同一次回報，USE-004 的三種錯誤因此一起列出（§4.6）。設定不完整時仍執行第 6 步，檢查讀到的部分。
-- 預覽只使用 `FileSystem` 的唯讀方法，不取得鎖定，不建立任何目錄（FR-PLN-004）。
+- 預覽只使用 `FsObserve` 的方法，不取得鎖定，不建立任何目錄（FR-PLN-004）。
 - 預檢或模式檢查失敗時，不建立 `ApprovedPlan`，不呼叫 `Executor`，不改動任何檔案（FR-APL-008、FR-DRF-009）。
 
 **錯誤**：`apply.strict-conflict`；其他代碼由各步驟產生。執行錯誤不是診斷，記在 `ApplyReport`（§4.14）。
@@ -1807,7 +1873,7 @@ pub enum GitError {
 }
 
 pub struct InitializationService<'a> {
-    fs: &'a dyn FileSystem, host: &'a HostContext, sync: &'a dyn SyncHook,
+    fs: &'a dyn FsMutate, host: &'a HostContext, sync: &'a dyn SyncHook,
     git: &'a dyn GitClient, apply: &'a ApplyService<'a>,
 }
 
@@ -1833,7 +1899,7 @@ pub struct InitializationResult {
 }
 ```
 
-C4 的 `GitClient.clone_into` 接收從持有目錄衍生的 `dest`。暫存目錄由 `InitializationService` 經由 `FileSystem` 建立並持有，才能依 §6.3 記下身分、在 clone 期間限制 git 的寫入位置，並在 clone 後核對；`GitClient` 只執行 git。
+C4 的 `GitClient.clone_into` 接收從持有目錄衍生的 `dest`。暫存目錄由 `InitializationService` 經由 `BoundFs` 建立並持有，才能依 §6.3 記下身分、在 clone 期間限制 git 的寫入位置，並在 clone 後核對；`GitClient` 只執行 git。
 
 platform 的實作以 `std::process` 執行 git。Linux 與 macOS 在子程序 exec 之前以 `pre_exec` 呼叫 `fchdir`，進入 `WorkDir::Fd` 的目錄，再執行 `git clone -- <url> .`：git 以工作目錄的實際位置解析 `.`，clone 開始前路徑上的目錄被換成連結，git 仍寫入持有的目錄（ASM-22）。Windows 沒有以 handle 指定工作目錄的方式，執行 `git clone -- <url> <dest>`，由 `HeldDir` 在 clone 期間持有 home 到暫存目錄的每一層，替換被擋下（ASM-08）。`--` 避免以 `-` 開頭的位址被當成選項；標準輸入接到空裝置，設定 `GIT_TERMINAL_PROMPT=0`、`GCM_INTERACTIVE=never` 與 `SSH_ASKPASS_REQUIRE=never`，git 需要帳號密碼時直接失敗，不等待輸入，也不開啟登入視窗（FR-INI-006、§9.8）。SSH 使用使用者既有的金鑰與設定（AS-4）。
 
@@ -1866,7 +1932,7 @@ platform 的實作以 `std::process` 執行 git。Linux 與 macOS 在子程序 e
 - 第一次套用沿用一般套用的預檢、drift 與接管的處理，回報與 exit code 都與一般套用相同（FR-INI-011）。套用失敗不撤銷已完成的初始化（03 S6）。
 - `tags` 以加入的方式合併：FR-INI-008 不允許改變這次沒有指定的值，既有的標籤屬於其中。移除標籤要編輯本機設定。
 - 指定的欄位值只檢查名稱的格式；型別與欄位是否存在，由第一次套用或之後的預覽檢查（§4.6 對所有層級檢查）。
-- 除了 git 的寫入，所有寫入都經由 `FileSystem` 的綁定操作。git 的寫入由持有的暫存目錄限制（§6.3、ASM-22）；Linux 與 macOS 上，clone 前後的搬移與 clone 期間的替換是殘餘的情況：clone 結束後 `recheck` 時路徑仍是改變後的狀態，才會發現；路徑在 `recheck` 之前被還原時發現不了（§6.3）。
+- 除了 git 的寫入，所有寫入都經由 `BoundFs` 的綁定操作。git 的寫入由持有的暫存目錄限制（§6.3、ASM-22）；Linux 與 macOS 上，clone 前後的搬移與 clone 期間的替換是殘餘的情況：clone 結束後 `recheck` 時路徑仍是改變後的狀態，才會發現；路徑在 `recheck` 之前被還原時發現不了（§6.3）。
 
 **錯誤**：
 
@@ -2368,7 +2434,7 @@ home 必須是存在的目錄，而且是絕對路徑；否則除了顯示說明
 FR-PLN-009 與 FR-PLN-010 的目標碰撞、§5.2 的保留位置、§5.10 的紀錄比對，以及初始化時三個目錄互不包含，都使用同一種比較。路徑先依 §6.1 正規化，再從 home 走訪，轉成**位置鍵**：
 
 - 已存在的元件，以檔案身分表示（ASM-04）。目標本身存在時也一樣。
-- 從第一個不存在的元件起，以名稱表示。最深一個存在的目錄不分大小寫時，名稱逐字元轉成小寫（Unicode 的小寫對應）後再比較；新建的目錄沿用上層的設定，所以其後的元件都依同一規則。目錄是否區分大小寫由 `FileSystem` 回答（§3.1、§6.8）。
+- 從第一個不存在的元件起，以名稱表示。最深一個存在的目錄不分大小寫時，名稱逐字元轉成小寫（Unicode 的小寫對應）後再比較；新建的目錄沿用上層的設定，所以其後的元件都依同一規則。目錄是否區分大小寫由 `FsObserve` 回答（§3.1、§6.8）。
 
 兩個位置鍵相同，表示同一個位置；一個是另一個的前段，表示一個路徑被當成另一個路徑的上層目錄，也就是同一路徑同時被當成檔案與目錄（04 §3.1）。
 
@@ -2413,7 +2479,7 @@ Windows 的目錄 handle 擋下了改名（ASM-08），步驟 4 是多一層保�
 
 取代與刪除都先把舊檔移到另一個名稱、確認無誤後才放手：被換入的檔案、特殊檔案，或在最後一次核對後對原檔的就地修改，都會在交換或移開後被發現，並移回原位保留（A18、A19）。建立不覆蓋，所以最後一次確認位置為空之後才出現的檔案也會保留（A15）。
 
-**剩下的空窗**：Windows 的取代，在關閉 handle 到 `MoveFileExW` 之間仍有空窗；Linux 與 macOS 的檔案系統不支援交換時（`EINVAL` 或 `ENOTSUP`），改用 `renameat` 直接取代，在最後一次核對與 `renameat` 之間也有空窗（ASM-07）。空窗內被換入的檔案或對原檔的修改會被取代掉，事後也無法發現。這段空窗只有一次系統呼叫的長度，位於同一個 `FileSystem` 呼叫內部，§8 的同步點都在它之外。
+**剩下的空窗**：Windows 的取代，在關閉 handle 到 `MoveFileExW` 之間仍有空窗；Linux 與 macOS 的檔案系統不支援交換時（`EINVAL` 或 `ENOTSUP`），改用 `renameat` 直接取代，在最後一次核對與 `renameat` 之間也有空窗（ASM-07）。空窗內被換入的檔案或對原檔的修改會被取代掉，事後也無法發現。這段空窗只有一次系統呼叫的長度，位於同一個 `Prepared::execute` 呼叫內部，§8 的同步點都在它之外。
 
 **管理與初始化的寫入**（04 §3.3 末段、A7、A12）沿用同一套操作：
 
@@ -2433,7 +2499,7 @@ Windows 的目錄 handle 擋下了改名（ASM-08），步驟 4 是多一層保�
 | 未宣告，目標已存在 | 原檔的權限位元（FR-MAN-016） |
 | 未宣告，目標不存在 | `0666` 去掉 umask，與一般程式建立的檔案相同 |
 
-內容在 `0600` 下寫入，寫完才放寬，不完整的內容不會被其他帳號讀到；最終的權限與輸出寫好後本來就會有的權限相同。新建的輸出不預設 `0600`，因為設定檔通常不需要保密，預設值與使用者以編輯器建立的檔案一致；需要保密的輸出以 `permissions` 宣告，例如 §5.4 的 `ssh-config`。umask 只能透過設定它來讀取，由執行檔在啟動時、還沒有其他執行緒時讀取一次並立即還原，交給 platform 的 `FileSystem` 實作。
+內容在 `0600` 下寫入，寫完才放寬，不完整的內容不會被其他帳號讀到；最終的權限與輸出寫好後本來就會有的權限相同。新建的輸出不預設 `0600`，因為設定檔通常不需要保密，預設值與使用者以編輯器建立的檔案一致；需要保密的輸出以 `permissions` 宣告，例如 §5.4 的 `ssh-config`。umask 只能透過設定它來讀取，由執行檔在啟動時、還沒有其他執行緒時讀取一次並立即還原，交給 platform 的檔案系統實作。
 
 **Windows 的存取控制**：
 
@@ -2508,10 +2574,10 @@ Windows 的目錄 handle 擋下了改名（ASM-08），步驟 4 是多一層保�
 SRS AS-5 假設同一組目標同時只有一個 rosamta 程序在套用；03 §12「並行與外部修改」要求說明多個 rosamta 同時執行時怎麼處理。
 
 - 會寫入的子指令（套用，包括指定接受 drift；納入管理、修改屬性、停止管理；初始化）在讀取任何設定之前，取得 `<狀態目錄>/lock` 的獨占鎖定，持有到程序結束。取不到時立即回報「另一個 rosamta 程序正在執行」與鎖定檔的路徑，回傳 `1`，不等待。
-- 預覽、摘要、查詢與說明不取得鎖定：鎖定檔可能需要建立，違反預覽與查詢的唯讀要求（FR-PLN-004、FR-QRY-006）。另一個程序正在套用時，預覽看到的是當下的檔案。
+- 預覽、摘要、查詢與說明不取得鎖定：鎖定檔可能需要建立，違反預覽與查詢的唯讀要求（FR-PLN-004、FR-QRY-006）。另一個程序正在套用時，預覽看到的是當下的檔案。這些指令只以 `FsLockProbe` 探測：鎖定檔不存在時不建立它；存在時以共享鎖試探，取得即釋放，取不到表示有程序正在寫入（§4.13 的 `report_stale`）。
 - Linux 與 macOS：經 §6.1 的走訪，以 `openat(O_RDWR | O_CREAT | O_NOFOLLOW, 0600)` 開啟鎖定檔，再呼叫 `flock(LOCK_EX | LOCK_NB)`。不用 `fcntl` 的記錄鎖：同一個程序關閉該檔案的任何一個 fd，`fcntl` 鎖就會釋放。Windows：以共用模式 `0` 和 `OPEN_ALWAYS` 開啟，已被其他程序開啟時以 `ERROR_SHARING_VIOLATION` 失敗（ASM-20）。
 - 程序結束或被終止時，作業系統釋放鎖定，不會留下需要手動刪除的鎖。鎖定檔建立後不刪除：刪除後再建立，兩個程序可能各自鎖住不同的檔案。
-- 狀態目錄與鎖定檔可能還不存在。只有會寫入的子指令會呼叫 `WriteLock::acquire`；它先依 §5.1 以 `ensure_private_dir` 建立缺少的狀態目錄，再以 `lock` 建立或開啟鎖定檔並取得鎖定。這一步只準備鎖定，其他變更須等鎖定成功後再做。
+- 狀態目錄與鎖定檔可能還不存在。只有會寫入的子指令會呼叫 `WriteLock::acquire`；它呼叫 platform 的 `FsLockAcquire::lock_exclusive`，依 §5.1 以私有權限建立缺少的狀態目錄，再建立或開啟鎖定檔並取得鎖定。這一步只準備鎖定，其他變更須等鎖定成功、以 `WriteLock::bind` 取得 `BoundFs` 後再做（§4.10）。
 
 **停止管理與套用**（§5.13、FR-MAN-025、04 §2）：兩者取得同一個鎖定，不會交錯執行。套用在取得鎖定之後才規劃，不沿用先前預覽的計畫，所以停止管理完成後的套用，一定依新的 manifest 與狀態檔規劃；04 §2 提到的計畫版本檢查不需要另外實作。A5 最後一個情境中，若在套用持有鎖定時執行停止管理，停止管理會因取不到鎖定而失敗，套用依原計畫完成，屬於 04 §5「平台阻止外部操作」的情形。
 
@@ -2662,13 +2728,13 @@ core 的行為只取決於下列依賴，每一項都由呼叫端傳入（§3.1�
 | --- | --- | --- |
 | `HostContext`：作業系統、主機名稱、home、環境變數 | 執行檔啟動時收集（§3.3、§6.1） | 直接建構，home 指向測試建立的暫存目錄 |
 | 目前時間，用於批次編號（§5.1） | 系統時間 | 固定的時間，用來重現批次編號重複時加上 `-2` 的情況 |
-| `FileSystem` | platform 的實作 | platform 的實作；需要注入失敗時，以 testkit 的 `FaultFs` 包裝（§8.3） |
+| 檔案系統的四個 trait | platform 的實作 | platform 的實作；需要注入失敗時，以 testkit 的 `FaultFs` 包裝（§8.3） |
 | `SyncHook` | 什麼都不做的實作 | testkit 的 `SyncScript`，在指定的同步點執行注入（§8.2） |
 | `GitClient` | 呼叫 `git`（§3.3） | 從本機的測試 repo clone，或回傳指定錯誤的假實作 |
 
 執行檔的測試以子程序執行 rosamta，透過 `HOME`（Windows 為 `USERPROFILE`）與 `XDG_*` 環境變數把 home 與三個程式目錄指向暫存目錄（§6.1）。標準輸出與標準錯誤接到 pipe，所以不是終端機（IF-009）。
 
-不提供存在記憶體中的假 `FileSystem`。要驗證的正是平台的行為：連結、改名、共用模式與權限，假實作只會驗證假實作本身。純邏輯不需要檔案系統：§5.11 的判定以觀測與紀錄為輸入，單元測試直接建構觀測值；路徑正規化、設定檔與狀態檔的解析也一樣。
+不提供存在記憶體中的假檔案系統。要驗證的正是平台的行為：連結、改名、共用模式與權限，假實作只會驗證假實作本身。純邏輯不需要檔案系統：§5.11 的判定以觀測與紀錄為輸入，單元測試直接建構觀測值；路徑正規化、設定檔與狀態檔的解析也一樣。
 
 ### 8.2 同步點
 
@@ -2688,7 +2754,7 @@ core 的行為只取決於下列依賴，每一項都由呼叫端傳入（§3.1�
 
 操作種類分成四組：狀態檔的載入、擷取、提交與回復；目標的擷取快照、製作備份、建立、取代、刪除、變更權限、建立目錄；回復時的刪除、取代、建立、變更權限與刪除目錄；管理與初始化的 manifest 與本機設定修改、來源副本的建立、來源目錄的移入。
 
-`BeforeOperation` 必須落在最後一次核對與系統呼叫之間，`AfterOperation` 必須落在系統呼叫與 §6.3 步驟 4 之間，所以 `FileSystem` 的每個操作分成三次呼叫：第一次完成走訪與核對，回傳持有 handle 的物件；第二次執行系統呼叫，以及交換或移開後的核對；第三次再從 home 走訪，確認結果（§6.3）。介面見 §4.10。§6.3 所說的剩下的空窗，位於第二次呼叫的內部，同步點到不了。
+`BeforeOperation` 必須落在最後一次核對與系統呼叫之間，`AfterOperation` 必須落在系統呼叫與 §6.3 步驟 4 之間，所以 `FsMutate` 的每個操作分成三次呼叫：第一次完成走訪與核對，回傳持有 handle 的物件；第二次執行系統呼叫，以及交換或移開後的核對；第三次再從 home 走訪，確認結果（§6.3）。介面見 §4.10。§6.3 所說的剩下的空窗，位於第二次呼叫的內部，同步點到不了。
 
 同步點只放在 core，platform 不知道測試的存在。正式執行傳入什麼都不做的 `SyncHook`，每個同步點多一次函式呼叫，成本可以忽略。不用編譯期的 feature 開關：那樣測試的程式就不是發佈的程式。
 
@@ -2701,7 +2767,7 @@ testkit 的 `SyncScript` 讓測試以「同步點、操作種類、路徑、第�
 
 ### 8.3 故障注入
 
-testkit 的 `FaultFs` 包裝任一 `FileSystem` 實作，把呼叫轉給被包裝的實作；符合條件（操作種類、路徑、第幾次）的呼叫改為回傳指定的錯誤，例如權限不足、空間不足或 I/O 錯誤。用途：
+testkit 的 `FaultFs` 包裝任一檔案系統實作，同樣實作四個 trait，把呼叫轉給被包裝的實作；`instance()` 回傳被包裝者的 `InstanceToken`，所以包裝後仍能通過 `WriteLock::bind`（§4.10）。符合條件（操作種類、路徑、第幾次）的呼叫改為回傳指定的錯誤，例如權限不足、空間不足或 I/O 錯誤。用途：
 
 | 用途 | 注入方式 | 04 §5 情境 |
 | --- | --- | --- |
@@ -2872,8 +2938,8 @@ IF-001 的每項操作是 `rosamta` 的一個子指令。預覽、摘要與套�
 ### 9.3 執行檔的流程
 
 1. 解析參數。`help`、`--help`、`--version` 與 `schema` 到此輸出並結束，不收集主機資訊，不讀取任何檔案（IF-002）。
-2. 以 platform 收集 `HostContext`，建立 platform 的 `FileSystem` 與 `GitClient`；`SyncHook` 使用 `NoSync`。
-3. 會寫入的子指令（`init`、`apply`、`add`、`modify`、`forget`）依序呼叫 `Layout::state_dir`、`WriteLock::acquire` 與 `RecoveryManager::clean_stale`。其他子指令呼叫 `report_stale`。
+2. 以 platform 收集 `HostContext`，以 `rosamta_platform::default_fs()` 建立檔案系統的實作，並建立 `GitClient`；`SyncHook` 使用 `NoSync`。
+3. 會寫入的子指令（`init`、`apply`、`add`、`modify`、`forget`）依序呼叫 `Layout::state_dir`、`WriteLock::acquire`、`WriteLock::bind` 與 `RecoveryManager::clean_stale`。其他子指令只把實作當作 `FsObserve` 與 `FsLockProbe` 傳給 `report_stale`。
 4. 呼叫 core：
    - `diff`、`status`、`apply`：`ApplyRequest` 的 `started_at` 是執行檔取得的目前時間，core 不讀取時間（§8.1）。
    - `init`：`InitializationService::initialize`，第一次套用的請求同上。
@@ -2966,6 +3032,7 @@ error[preflight.collision]: outputs "nvim" and "nvim-work" have the same target 
 | --- | --- | --- |
 | `lock.busy` | 鎖定檔的路徑 | 等另一個 rosamta 程序結束後重試 |
 | `lock.failed` | 狀態目錄或鎖定檔的路徑、作業系統的錯誤 | — |
+| `lock.apply-in-progress` | 鎖定檔的路徑；說明另一個 rosamta 程序正在寫入，`txn/` 中的批次目錄可能屬於它 | 等該程序結束後再執行 |
 | `plan.inspect-failed` | 目標路徑、作業系統的錯誤 | — |
 | `apply.strict-conflict` | 輸出名稱與目標路徑 | 以預設模式套用，或以 `--overwrite`、`--accept` 指定處理後再以嚴格模式套用 |
 | `apply.choice-conflict`、`apply.choice-unmatched` | 選項與路徑 | 以 `rosamta status` 查看 drift 衝突的路徑 |
@@ -3094,12 +3161,12 @@ JSON 的型別定義在執行檔的 `output::json`（§9.10），由 core 的型
 
 | 模式 | 位置 | 解決的問題 | 不採用時的代價 |
 | --- | --- | --- | --- |
-| Adapter | platform 的 `unix`、`windows` 實作 `FileSystem`；`git` 實作 `GitClient`（§3.3）。core 的 `TemplateEngine` 包裝 MiniJinja，`TomlEditor` 包裝 toml_edit（§4.5、§4.7） | 外部 API 的形狀與 core 需要的不同：rustix 與 windows-sys 是各平台的系統呼叫，core 要的是「依觀測綁定的操作」。轉換集中在一個 module，外部 API 不出現在其他地方 | core 直接呼叫系統 API 或 MiniJinja，換平台、換套件或升級時要修改每個呼叫端；core 也無法只編譯一份邏輯（§3.1） |
-| Decorator | testkit 的 `FaultFs` 包裝任一 `FileSystem`，把符合條件的呼叫改成失敗（§8.3） | 測試要在指定的操作注入失敗，而不修改 platform 的實作。包裝後仍是 `FileSystem`，core 不知道差別 | 在 platform 的實作中加入測試用的分支，發佈的程式就不是測試的程式（§8.2） |
+| Adapter | platform 的 `unix`、`windows` 實作檔案系統的四個 trait；`git` 實作 `GitClient`（§3.3）。core 的 `TemplateEngine` 包裝 MiniJinja，`TomlEditor` 包裝 toml_edit（§4.5、§4.7） | 外部 API 的形狀與 core 需要的不同：rustix 與 windows-sys 是各平台的系統呼叫，core 要的是「依觀測綁定的操作」。轉換集中在一個 module，外部 API 不出現在其他地方 | core 直接呼叫系統 API 或 MiniJinja，換平台、換套件或升級時要修改每個呼叫端；core 也無法只編譯一份邏輯（§3.1） |
+| Decorator | testkit 的 `FaultFs` 包裝任一檔案系統實作，把符合條件的呼叫改成失敗；`RecordingFs` 記錄每次呼叫（§8.3） | 測試要在指定的操作注入失敗，而不修改 platform 的實作。包裝後仍實作同樣的 trait，並轉交被包裝者的 `InstanceToken`，能通過 `WriteLock::bind`，core 不知道差別 | 在 platform 的實作中加入測試用的分支，發佈的程式就不是測試的程式（§8.2） |
 | Observer（只有一個觀察者） | `SyncHook`：core 在同步點呼叫 `reach`，通知目前的位置（§8.2） | 測試要在 core 執行到某一步時改動檔案系統，而 core 不能知道測試的存在 | 以 feature 開關在 core 中加入測試程式碼，或以時間等待碰運氣，結果無法重現 |
 | Facade | `ApplyService` 對執行檔只提供 `preview` 與 `apply`；`InitializationService` 只提供 `initialize`（§4.15、§4.16） | 預覽與套用要以相同的順序呼叫載入、解析、預檢與規劃，FR-PLN-006 才成立；初始化要重用同一個套用流程（FR-INI-011） | 每個子指令各自排列步驟，順序不一致時預覽與套用的結果不同 |
-| Factory（靜態工廠方法） | platform 對外只提供一個建構函式，回傳 `FileSystem` 的實作，依 `#[cfg]` 選擇 `unix` 或 `windows`（§3.3） | 執行檔與 testkit 不必知道具體的型別，也不必寫 `#[cfg]` | 平台的選擇散在每個建立 `FileSystem` 的地方 |
-| Command（GoF） | `FsOp` 以資料表示一個操作，交給 `FileSystem::prepare`；`Done` 記下已生效的操作與回復它需要的資料，`RecoveryManager` 依相反順序回復（§4.10、§4.13） | 回復必須知道本批做過哪些操作，以及每個操作要怎麼撤銷（§6.6 的回復表） | 回復要從計畫重新推算做過什麼，失敗發生在操作中途時無法確定 |
+| Factory（靜態工廠方法） | platform 對外只提供 `default_fs()`，回傳實作四個 trait 的型別，依 `#[cfg]` 選擇 `unix` 或 `windows`（§3.3） | 執行檔與 testkit 不必知道具體的型別，也不必寫 `#[cfg]` | 平台的選擇散在每個建立檔案系統實作的地方 |
+| Command（GoF） | `FsOp` 以資料表示一個操作，交給 `FsMutate::prepare`；`Done` 記下已生效的操作與回復它需要的資料，`RecoveryManager` 依相反順序回復（§4.10、§4.13） | 回復必須知道本批做過哪些操作，以及每個操作要怎麼撤銷（§6.6 的回復表） | 回復要從計畫重新推算做過什麼，失敗發生在操作中途時無法確定 |
 
 Command 不在 Valente Ch.6 介紹的模式中，名稱取自 GoF。回復快照的角色接近 Memento：`RecoveryManager` 保存操作前的內容，但不讓其他類別讀取。
 
@@ -3109,7 +3176,8 @@ Command 不在 Valente Ch.6 介紹的模式中，名稱取自 GoF。回復快照
 
 | 型別 | 只能由誰建立 | 保證 |
 | --- | --- | --- |
-| `WriteLock` | `WriteLock::acquire`（§4.10） | 建立狀態目錄與鎖定檔後才取得鎖定，其他變更都要求鎖定；預覽與查詢不執行鎖定流程（FR-PLN-004、FR-QRY-006） |
+| `WriteLock` | core 的 `WriteLock::acquire`（§4.10） | 建立狀態目錄與鎖定檔後才取得鎖定；預覽與查詢不執行鎖定流程（FR-PLN-004、FR-QRY-006） |
+| `BindProof`、`BoundFs` | `WriteLock::bind`（§4.10） | 每個寫入方法都要求它；沒有鎖定，或鎖定屬於另一個實作時取不到 |
 | `Reported`、`Checked<T>` | `Diagnostics::error`（§4.1） | 回傳失敗時至少已記錄一個錯誤 |
 | `TemplateValues` | `PreflightChecker::check_inputs`（§4.5） | 交給範本的值都通過了型別檢查 |
 | `DesiredContent` | `Planner`（§4.12） | 寫入的內容來自預檢時的那一次渲染或讀取（A24） |
@@ -3122,7 +3190,7 @@ Command 不在 Valente Ch.6 介紹的模式中，名稱取自 GoF。回復快照
 
 | 模式 | 不採用的理由 |
 | --- | --- |
-| Singleton | `HostContext`、`FileSystem`、目前時間都由呼叫端傳入（§8.1）。Valente 指出單例本質上是全域變數，會隱藏依賴，也讓測試難以替換 |
+| Singleton | `HostContext`、檔案系統的實作、目前時間都由呼叫端傳入（§8.1）。Valente 指出單例本質上是全域變數，會隱藏依賴，也讓測試難以替換 |
 | Template Method | Rust 沒有實作繼承。共用的流程寫在 Facade 的函式中，變化的部分以 trait 物件傳入，即 Valente Ch.5 的「優先使用組合而非繼承」 |
 | Visitor | 計畫的項目、設定值與診斷都以 enum 表示，以 `match` 處理每一種情況。新增一個值時，編譯器指出每個沒有處理它的 `match`，不需要 Visitor 的雙重分派 |
 | Strategy | 規則的變化，例如 drift 的處理方式與嚴格模式，是 `Choices` 中的資料，由 `Planner` 依 §5.11 判定（§4.12）。處理方式只有固定的幾種，也不開放使用者擴充，寫成可替換的物件只會把判定分散到多個類別 |
@@ -3139,7 +3207,7 @@ Valente 以 conceptual integrity 指系統的一致性：同類的問題以同�
 | 規則 | 範圍與例外 | 檢查方式 |
 | --- | --- | --- |
 | 使用者輸入的問題一律以 `Diagnostic` 回報；`FsError` 只在 core 內部，由使用它的類別轉成自己的代碼；執行錯誤記在 `ApplyReport`，由執行檔轉成診斷（§9.5）。panic 只表示程式本身的錯誤 | 內建資源的錯誤是程式的錯誤，以 panic 處理（§4.2） | review；core 啟用 clippy 的 `unwrap_used` 與 `expect_used`，維持內部不變量的 `expect` 須加 `allow` 並寫出理由 |
-| 輸出、狀態檔、manifest、本機設定、來源副本與暫存目錄依觀測核對後寫入（§6.3） | git 寫入暫存目錄（§4.16）；取得鎖定須先準備狀態目錄與鎖定檔（§4.10） | 修改輸出、狀態及設定的方法要求 `&WriteLock`；core 禁用 `std::fs`（§11.3） |
+| 輸出、狀態檔、manifest、本機設定、來源副本與暫存目錄依觀測核對後寫入（§6.3） | git 寫入暫存目錄（§4.16）；取得鎖定時由 `FsLockAcquire` 準備狀態目錄與鎖定檔（§4.10） | 寫入方法要求 `&BindProof`，只能經由 `WriteLock::bind` 取得；core 禁用 `std::fs`（§11.3） |
 | 前置條件以型別表示（§10.2） | — | 編譯器；建構函式的限制見 §11.3 |
 | 每條規則只寫在一處：Profile 的判定在 `ProfileRule::matches`；覆寫層級在 `ValueResolver`；路徑的正規化在 `path`；位置的比較在 `LocationKey::relation`；§5.11 的判定在 `Planner`；讀取設定的順序在 `ConfigLoader::load_layout`；接受的鍵在 `config::schema`；exit code 在執行檔（§9.7）；JSON 的欄位在 `output::json` | — | review；§11.3 的 module 依賴檢查讓其他 module 無法引用這些規則的內部 |
 | 外部套件與平台 API 只出現在一個 module：TOML 在 `config` 與 `docedit`，MiniJinja 在 `template`，系統呼叫在 platform，參數解析在執行檔的 `cli` | `serde_json` 用在 `state` 的狀態檔與執行檔的 JSON 輸出，兩者的格式互不相關 | 各 crate 的 `Cargo.toml` 只列需要的套件（§3.1）；module 依賴檢查 |
@@ -3160,22 +3228,22 @@ Valente 以 conceptual integrity 指系統的一致性：同類的問題以同�
 
 | 類別 | 內聚 | 依賴 | SOLID 與 Demeter | 結果 |
 | --- | --- | --- | --- | --- |
-| `ConfigLoader` | 所有方法都是「從設定檔得到 `EffectiveConfig`」 | `FileSystem`、`HostContext`、`Layout`、`config::schema` | SRP：改變的原因只有設定格式。OCP：新增鍵時改 `schema` 與讀取它的程式 | 修正後通過（D5） |
+| `ConfigLoader` | 所有方法都是「從設定檔得到 `EffectiveConfig`」 | `FsObserve`、`HostContext`、`Layout`、`config::schema` | SRP：改變的原因只有設定格式。OCP：新增鍵時改 `schema` 與讀取它的程式 | 修正後通過（D5） |
 | `Layout` | 只計算位置 | `HostContext`、`RawPath` | — | 修正後通過（D3） |
 | `ValueResolver` | 一個無狀態的函式 | `EffectiveConfig`、`LocalSettings`、`HostContext` | SRP | 通過 |
-| `TemplateEngine`、`CompiledTemplate`、`SourceLoader` | 範本的編譯、引用分析與渲染；`SourceLoader` 讀取範本與原樣複製兩種來源 | `FileSystem`、`Layout`、`ModuleSet` | OCP：新增範本函式只改註冊表（§4.5）。DIP：經由 trait 讀檔 | 通過 |
+| `TemplateEngine`、`CompiledTemplate`、`SourceLoader` | 範本的編譯、引用分析與渲染；`SourceLoader` 讀取範本與原樣複製兩種來源 | `FsObserve`、`Layout`、`ModuleSet` | OCP：新增範本函式只改註冊表（§4.5）。DIP：經由 trait 讀檔 | 通過 |
 | `PreflightChecker` | 三個階段都是寫入前的檢查，沒有狀態 | `AnalysisContext` 借用八種資料，`TargetSet`、`ApplyPlan` | Demeter：經由 `ctx` 讀取設定與值的內部 | 接受（A2） |
 | `TomlEditor` | 只處理 TOML 文字，不知道設定的意義 | 無 | SRP | 通過 |
-| `ManifestService` | 三個方法都修改 manifest | `FileSystem`、`Layout`、`StateStore`、`SyncHook`、`TomlEditor`、`parse_manifest` | `StateStore` 只有 `forget` 使用 | 接受（A4） |
-| `QueryService` | 只有唯讀的查詢 | 建構時借用七項資料；只用 `FileSystem` 的唯讀方法 | — | 通過；建構方式見 A5 |
-| `FileSystem`（trait） | 檔案系統的所有操作 | — | ISP：唯讀的使用者也看得到寫入方法。LSP：platform 與 `FaultFs` 遵守同一份後置條件（§4.10）；`FaultFs` 只能回傳實際可能發生的錯誤，`applied` 必須正確 | ISP 接受（A1） |
-| `WriteLock` | 只表示持有鎖定 | `FileSystem` | — | 通過 |
-| `StateStore` | 狀態檔的格式、載入與提交 | `FileSystem`、`Layout`、`SyncHook` | SRP：快照與回復在 `RecoveryManager` | 通過 |
-| `Planner` | `targets` 與 `plan` 都從設定與觀測推出計畫 | `FileSystem`（唯讀）、`HostContext`、`Layout`、`PlanInput` 的八項資料 | 不接收 `AnalysisContext`，避免 `plan` 與 `preflight` 循環（§4.12） | 通過 |
-| `RecoveryManager` | 本批的快照與回復，以及跨批次的殘留清理 | `FileSystem`、`Layout`、`SyncHook`、`LoadedState` | 修正前回傳 `exec` 的型別，形成循環 | 修正後通過（D4、D6）；兩種責任見 A3 |
-| `Executor` | 執行計畫、提交狀態、交給回復 | `FileSystem`、`StateStore`、`RecoveryManager`、`SyncHook`、`ApprovedPlan` | — | 通過 |
+| `ManifestService` | 三個方法都修改 manifest | `FsMutate`、`WriteLock`、`Layout`、`StateStore`、`SyncHook`、`TomlEditor`、`parse_manifest` | `StateStore` 只有 `forget` 使用 | 接受（A4） |
+| `QueryService` | 只有唯讀的查詢 | 建構時借用七項資料；只持有 `FsObserve` | — | 通過；建構方式見 A5 |
+| `FsObserve`、`FsLockProbe`、`FsLockAcquire`、`FsMutate`（trait） | 依使用者分成唯讀、探測鎖定、取得鎖定與寫入 | — | ISP：唯讀的使用者只看到 `FsObserve`。LSP：platform、`FaultFs` 與 `RecordingFs` 遵守同一份後置條件（§4.10），包裝者轉交被包裝者的 `InstanceToken`；`FaultFs` 只能回傳實際可能發生的錯誤，`applied` 必須正確 | 修正後通過（D8） |
+| `WriteLock`、`BoundFs` | 表示持有鎖定，並建立寫入的證明 | `FsLockAcquire`、`FsMutate`、`InstanceToken` | 封裝：欄位私有，只有 core 能建立 | 修正後通過（D8） |
+| `StateStore` | 狀態檔的格式、載入與提交 | `FsObserve`、`BoundFs`、`Layout`、`SyncHook` | SRP：快照與回復在 `RecoveryManager` | 通過 |
+| `Planner` | `targets` 與 `plan` 都從設定與觀測推出計畫 | `FsObserve`、`HostContext`、`Layout`、`PlanInput` 的八項資料 | 不接收 `AnalysisContext`，避免 `plan` 與 `preflight` 循環（§4.12） | 通過 |
+| `RecoveryManager` | 本批的快照與回復，以及跨批次的殘留清理 | `BoundFs`、`FsObserve`、`FsLockProbe`、`Layout`、`SyncHook`、`LoadedState` | 修正前回傳 `exec` 的型別，形成循環 | 修正後通過（D4、D6）；兩種責任見 A3 |
+| `Executor` | 執行計畫、提交狀態、交給回復 | `FsMutate`、`WriteLock`、`StateStore`、`RecoveryManager`、`SyncHook`、`ApprovedPlan` | — | 通過 |
 | `ApplyService` | Facade，只排列步驟，沒有自己的判定 | 依賴最多：`ConfigLoader`、`StateStore`、`ValueResolver`、`SourceLoader`、`Planner`、`PreflightChecker`、`Executor` | Facade 的出向依賴多是預期的，依賴的都是公開介面；入向依賴只有執行檔與 `InitializationService` | 通過 |
-| `InitializationService` | 準備來源目錄與本機設定，重用套用 | `FileSystem`、`GitClient`、`ApplyService`、`ConfigLoader`、`TomlEditor` | DIP：git 經由 trait | 通過 |
+| `InitializationService` | 準備來源目錄與本機設定，重用套用 | `FsMutate`、`WriteLock`、`GitClient`、`ApplyService`、`ConfigLoader`、`TomlEditor` | DIP：git 經由 trait | 通過 |
 | `GitClient`（trait） | 只有 clone | — | ISP、DIP | 通過 |
 | 執行檔的 `run`、`output` | 組合 platform 與 core；轉換輸出 | core 與 platform 的公開介面 | 規則不在執行檔重做（§9） | 通過 |
 
@@ -3193,6 +3261,8 @@ core 另外啟用 `clippy::unwrap_used` 與 `clippy::expect_used`（§11.1）。
 **module 依賴**：core 的 integration test（`rosamta-core/tests/architecture.rs`）讀取 `src/` 的原始碼檢查，隨 `cargo test` 在三平台執行，因此也是每個 commit 的檢查：
 
 - module 之間的引用一律寫成 `crate::<module>`，`super::` 只用在同一個 module 內。測試收集每個 module 引用的 `crate::<module>`，與 §3.2 的「可依賴」比對；出現 `super::super` 也視為失敗。
+- 唯讀的 module（`config`、`template`、`plan`、`preflight`、`query`）不得引用 `ports::FsMutate` 與 `ports::FsLockAcquire`（§3.2）。`FsLockAcquire::lock_exclusive` 只在 `ports` 的 `WriteLock::acquire` 呼叫。
+- workspace 的測試（`only_platform_and_testkit_impl_lock_acquire`）掃描各 crate 的 `impl … for`，只有 platform 與 testkit 能實作 `FsLockAcquire` 與 `FsIdentity`（§4.10）。
 - `pub(crate)` 無法限制成只有某個 module 能呼叫，所以測試另外確認三個建構函式的呼叫位置：`TemplateValues` 只在 `preflight`、`DesiredContent` 只在 `plan`、`ApprovedPlan` 只在 `apply`。`#[cfg(test)]` 的單元測試檔不在此限，§5.11 的判定等單元測試要直接建立這些值（§8.1）。依 §4 的介面，這三個型別都只有上述的建立者（§4.5、§4.12、§4.14、§4.15）。
 
 ### 11.4 發現的問題與處理
@@ -3208,12 +3278,12 @@ core 另外啟用 `clippy::unwrap_used` 與 `clippy::expect_used`（§11.1）。
 | D5 | `Layout::config_dir` → `load_local` → `Layout::new` 的順序，在 `ApplyService` 與執行檔的管理、查詢中重複 | 資訊隱藏、conceptual integrity | 新增 `ConfigLoader::load_layout`，順序只寫在一處（§4.3、§4.15、§9.3） |
 | D6 | `clean_stale` 與 `report_stale` 接收完整的 `Layout`。初始化在決定來源目錄之前就要清理，執行檔因此要重做 §4.16 第 1 步；每個查詢也要先讀本機設定才能提示殘留 | 耦合 | 改為接收 `HostContext`，只用狀態目錄與設定目錄；新增 `Layout::txn_root`（§4.3、§4.13、§9.3） |
 | D7 | 代碼 `docedit.mixed-line-endings` 以內部 module 的名稱當前綴，使用者看不到 `docedit` | conceptual integrity（命名） | 改為 `config.mixed-line-endings`，與 §9.5 的前綴規則一致（§4.7、§4.8、§4.16） |
+| D8 | `FileSystem` 把唯讀、鎖定準備與寫入放在同一個 trait：唯讀的 `Planner`、`QueryService` 也看得到寫入方法，而 `ensure_private_dir` 與 `lock` 不要求鎖定就能呼叫；`WriteLock` 也沒有與建立它的實作綁定。原本列為接受的 A1 | ISP、封裝 | 拆成 `FsObserve`、`FsLockProbe`、`FsLockAcquire`、`FsMutate`；寫入方法改要求 `BindProof`；`WriteLock` 只由 core 的 `acquire` 建立，以 `InstanceToken` 與 `bind` 核對實作（§3.2、§4.10、§11.3；SDS W-1） |
 
 接受、不修改的問題：
 
 | 編號 | 問題 | 不修改的理由 |
 | --- | --- | --- |
-| A1 | `FileSystem` 把唯讀與寫入的方法放在同一個 trait，`Planner`、`QueryService` 等唯讀的使用者也看得到寫入方法（ISP） | 一般寫入方法都要求 `&WriteLock`，唯讀的使用者不取得鎖定。鎖定準備只在 `WriteLock::acquire` 內呼叫，由 §11.3 檢查。拆成兩個 trait 後，platform 與 `FaultFs` 都要實作兩個 trait，每個服務的簽名也要選用其中一個，得到的只是文件上的區分 |
 | A2 | `AnalysisContext` 借用八種資料，`PreflightChecker` 經由它讀取設定與值的內部（耦合面寬、Demeter） | 預檢的本質是檢查整批輸入的一致性，需要看到全部資料。呼叫者只有 `ApplyService`，借用都是唯讀的；依階段拆成不同的 context，會在三個型別重複大部分欄位 |
 | A3 | `RecoveryManager` 同時負責本批的回復與跨批次的殘留清理（SRP） | 兩者都依賴 journal 與批次目錄的格式。拆開後，這個格式就要成為兩個類別之間的公開介面，違反資訊隱藏（§4.13） |
 | A4 | `ManifestService` 持有 `StateStore`，只有 `forget` 使用（內聚） | 三個方法共用 manifest 的修改規則：以 `TomlEditor` 修改、以 `parse_manifest` 確認、依載入時的版本取代（§4.8）。把 `forget` 拆成另一個服務，就要重複這段規則 |
