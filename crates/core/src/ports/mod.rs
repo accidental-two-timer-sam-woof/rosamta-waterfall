@@ -12,6 +12,7 @@
 //!   change anything.
 
 mod lock;
+mod repo_url;
 
 use std::fmt;
 use std::num::NonZeroU64;
@@ -20,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::path::HomePath;
 
 pub use lock::{BindProof, BoundFs, LockGuard, LockProbe, SharedGuard, WriteLock};
+pub use repo_url::{RepoUrl, RepoUrlError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FsErrorKind {

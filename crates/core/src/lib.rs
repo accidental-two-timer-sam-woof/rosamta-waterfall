@@ -87,6 +87,7 @@
 //! ```
 #![deny(clippy::expect_used, clippy::unwrap_used)]
 
+pub mod apply;
 pub mod host;
 pub mod layout;
 pub mod path;
