@@ -18,9 +18,22 @@ const MODULES: &[(&str, u8, &[&str])] = &[
     ("name", 0, &[]),
     ("host", 0, &[]),
     ("path", 0, &["host"]),
-    ("layout", 0, &["diag", "host", "path"]),
     ("ports", 0, &["diag", "path"]),
+    ("layout", 0, &["diag", "host", "path"]),
+    ("config", 1, &[]),
+    ("docedit", 1, &[]),
+    ("resolve", 1, &["config"]),
+    ("template", 1, &["config"]),
+    ("state", 1, &[]),
+    ("plan", 2, &[]),
+    ("preflight", 2, &["plan"]),
+    ("journal", 2, &[]),
+    ("recovery", 2, &["journal"]),
+    ("exec", 2, &["plan", "recovery"]),
     ("apply", 3, &[]),
+    ("manage", 3, &[]),
+    ("query", 3, &[]),
+    ("init", 3, &["apply"]),
 ];
 
 /// Traits that only `rosamta-platform` and `rosamta-testkit` may implement.

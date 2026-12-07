@@ -89,10 +89,30 @@
 //! ```
 #![deny(clippy::expect_used, clippy::unwrap_used)]
 
-pub mod apply;
+// Layer 0
 pub mod diag;
 pub mod host;
 pub mod layout;
 pub mod name;
 pub mod path;
 pub mod ports;
+
+// Layer 1
+pub mod config;
+pub mod docedit;
+pub mod resolve;
+pub mod state;
+pub mod template;
+
+// Layer 2
+pub mod exec;
+pub mod journal;
+pub mod plan;
+pub mod preflight;
+pub mod recovery;
+
+// Layer 3
+pub mod apply;
+pub mod init;
+pub mod manage;
+pub mod query;

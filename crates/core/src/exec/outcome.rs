@@ -1,5 +1,7 @@
 //! Apply outcomes and their exit codes (SRS B-5).
 
+use crate::diag::{Diagnostics, codes};
+
 /// How an `apply` run ended.
 ///
 /// Five outcomes share exit code 1, but each has its own JSON tag, so a
@@ -51,6 +53,16 @@ impl ApplyOutcome {
             (0, _) => Self::AllRetained,
             // FR-APL-007
             (_, _) => Self::Partial,
+        }
+    }
+
+    /// The outcome when `apply` returned `Err`: `StrictBlocked` with an
+    /// `apply.strict-conflict`, otherwise `PreflightFailed`.
+    pub fn rejected(diags: &Diagnostics) -> Self {
+        if diags.contains(codes::APPLY_STRICT_CONFLICT) {
+            Self::StrictBlocked
+        } else {
+            Self::PreflightFailed
         }
     }
 }
