@@ -191,7 +191,7 @@ core 的 module 分成四層。依賴只能指向較低的層，或下表「可�
 | 0 | `name` | — | 有格式限制的名稱與 `FieldRef`（§4.1），以及權限位元 `Permissions`（§5.4） | — |
 | 0 | `host` | `HostContext`、`Platform` | 主機資訊與環境變數的快照 | — |
 | 0 | `path` | 目標路徑的型別 | `~` 與環境變數的展開、home 內的相對路徑、路徑比較（§6） | `host` |
-| 0 | `ports` | `FileSystem`、`FileInspection` | 檔案系統的四個 trait：唯讀的 `FsObserve`、探測鎖定的 `FsLockProbe`、取得鎖定的 `FsLockAcquire`、寫入的 `FsMutate`（§4.10），以及它們使用的檔案身分、類型、內容指紋與目錄 handle；鎖定 `WriteLock`、實例編號 `InstanceToken`、綁定 `BoundFs` 與 `BindProof`；同步點與 `SyncHook` trait（§8.2） | `diag`、`path` |
+| 0 | `ports` | `FileSystem`、`FileInspection` | 檔案系統的四個 trait：唯讀的 `FsObserve`、探測鎖定的 `FsLockProbe`、取得鎖定的 `FsLockAcquire`、寫入的 `FsMutate`（§4.10），以及它們使用的檔案身分、類型、內容指紋與目錄 handle；鎖定 `WriteLock`、實例編號 `InstanceToken`、綁定 `BoundFs` 與 `BindProof`；`GitClient` trait（§4.16）；測試接縫 `SyncHook` trait（§8.2） | `diag`、`path` |
 | 0 | `layout` | `Layout` | 程式使用的位置（§5.1）與保留位置（§5.2） | `diag`、`host`、`path` |
 | 1 資料 | `config` | `ConfigLoader`、`EffectiveConfig`、`Manifest`、`OutputDefinition`、`ModuleDecl`、`FieldDecl`、`Assignment`、`Profile`、`ProfileRule`、`LocalSettings`、`TemplateRef` | 讀取四種設定檔與內建資源，合併內建輸出與覆寫（§5.3–§5.9） | 第 0 層 |
 | 1 | `docedit` | `TomlEditor` | 保留格式的 TOML 編輯（§5.3） | `diag` |
@@ -202,10 +202,10 @@ core 的 module 分成四層。依賴只能指向較低的層，或下表「可�
 | 2 | `preflight` | `PreflightChecker`、`AnalysisContext` | 整批預檢 | 第 0 層、`config`、`resolve`、`template`、`state`、`plan` |
 | 2 | `recovery` | `RecoveryManager`、`RecoveryReport` | 回復快照的保存與還原 | 第 0 層、`state` |
 | 2 | `exec` | `Executor`、`ApplyReport`、`ItemResult` | 執行計畫、製作接管備份（§5.12） | 第 0 層、`state`、`plan`、`recovery` |
-| 3 子指令 | `apply` | `ApplyService`、`ApplyRequest` | 預覽、摘要與套用的流程 | 第 0 層、`config`、`resolve`、`template`、`state`、第 2 層 |
+| 3 子指令 | `apply` | `ApplyService`、`ApplyUseCase`、`ApplyRequest` | 預覽、摘要與套用的流程 | 第 0 層、`config`、`resolve`、`template`、`state`、第 2 層 |
 | 3 | `manage` | `ManifestService`、`AddRequest`、`OutputPropertyPatch`、`OperationResult` | 納入、修改屬性、停止管理（§5.13） | 第 0 層、`config`、`docedit`、`state` |
 | 3 | `query` | `QueryService`、`OutputSummary`、`OutputListing`、`OutputDescription`、`ResolvedValueDescription` | 引用、輸出與欄位值的查詢 | 第 0 層、`config`、`resolve`、`template` |
-| 3 | `init` | `InitializationService`、`GitClient`、`InitializationRequest`、`InitializationResult` | 初始化 | 第 0 層、`config`、`docedit`、`apply` |
+| 3 | `init` | `InitializationService`、`InitializationRequest`、`InitializationResult` | 初始化 | 第 0 層、`config`、`docedit`、`apply`（只用 `ApplyUseCase`） |
 
 03 C4 的服務關係在 module 層級細化如下：
 
@@ -213,6 +213,8 @@ core 的 module 分成四層。依賴只能指向較低的層，或下表「可�
 - `PreflightChecker` 使用 `template` 的靜態引用，在渲染前找出拼錯的欄位（§2.3）。
 - `QueryService` 使用 `template` 的靜態引用回答引用查詢。這項依賴對應 03 C4 的來源載入及 04 §2 的範本引用查詢。
 - `ManifestService` 使用 `config` 取得內建輸出的名稱，使用 `docedit` 修改設定檔。C4 只畫出 `StateStore` 與 `FileSystem`。
+- `GitClient` 與檔案系統的 trait 一樣放在第 0 層的 `ports`：platform 實作它，而 platform 不應依賴第 3 層的 `init`。
+- `init` 只經由 `apply` 的 `ApplyUseCase` trait 呼叫套用，不依賴具體的 `ApplyService`（§4.15、§4.16）。
 - 摘要（FR-QRY-005）是 `ApplyService` 的一種模式，不屬於 `QueryService`，因為它與預覽共用 `Planner`（§1.2）。
 
 依賴方向由 module 的 `use` 決定，編譯器不會檢查層級。§11 依 §4 的介面核對每個 module 的依賴，並以 core 的測試檢查各 module 引用的 `crate::` 路徑都在上表的範圍內（§11.3）。
@@ -1372,7 +1374,7 @@ pub enum StaleWhat {
 }
 ```
 
-**同步點**（§8.2）：
+**同步點**（§8.2）：`SyncHook` 是測試接縫（test seam），不是 Observer：core 只呼叫一個固定的對象，沒有訂閱與通知清單。
 
 ```rust
 pub trait SyncHook { fn reach(&self, point: SyncPoint, op: OpKind, at: Option<&HomePath>); }
@@ -1814,12 +1816,21 @@ pub enum ExecErrorKind {
 **介面**（`apply`）：
 
 ```rust
+/// 套用的抽象介面；初始化經由它呼叫第一次套用（§4.16）。
+pub trait ApplyUseCase {
+    /// 以呼叫端已驗證的 layout 套用，不重新讀取本機設定。
+    fn apply_with_layout(&self, lock: &WriteLock, layout: &Layout, req: &ApplyRequest,
+                         diags: &mut Diagnostics) -> Checked<ApplyReport>;
+}
+
 pub struct ApplyService<'a> { fs: &'a dyn FsMutate, host: &'a HostContext, sync: &'a dyn SyncHook }
+impl ApplyUseCase for ApplyService<'_> { /* … */ }
 
 impl<'a> ApplyService<'a> {
     pub fn new(fs: &'a dyn FsMutate, host: &'a HostContext, sync: &'a dyn SyncHook) -> Self;
     /// 預覽與摘要（FR-QRY-005）。不取得鎖定，不寫入任何檔案。
     pub fn preview(&self, req: &ApplyRequest, diags: &mut Diagnostics) -> Checked<ApplyPlan>;
+    /// 以 ConfigLoader::load_layout 取得 layout，再呼叫 apply_with_layout。
     pub fn apply(&self, lock: &WriteLock, req: &ApplyRequest, diags: &mut Diagnostics) -> Checked<ApplyReport>;
 }
 
@@ -1832,9 +1843,9 @@ pub struct ApplyRequest {
 
 C4 的 `preview` 與 `apply` 分開，只有套用要求 `&WriteLock`。`ApplyService` 雖然持有 `&dyn FsMutate`，預覽沒有 `WriteLock` 就取不到 `BindProof`，編譯期就無法呼叫任何寫入方法（§4.10）。`started_at` 由呼叫端傳入，core 不讀取系統時間，測試可以指定（§8.1）。
 
-**流程**：兩個方法共用第 1–8 步：
+**流程**：`preview`、`apply` 與 `apply_with_layout` 共用第 1–8 步：
 
-1. `ConfigLoader::load_layout` → `ConfigLoader::load`。
+1. `ConfigLoader::load_layout` → `ConfigLoader::load`。`apply_with_layout` 不呼叫 `load_layout`，直接以傳入的 `layout` 呼叫 `load`。
 2. `StateStore::load`。
 3. `ValueResolver::resolve`；`Profile::enabled`。
 4. 對 manifest 中每個啟用的輸出呼叫 `SourceLoader::load`。
@@ -1843,9 +1854,11 @@ C4 的 `preview` 與 `apply` 分開，只有套用要求 `&WriteLock`。`ApplySe
 7. `Planner::plan`，再 `check_plan`。
 8. 模式檢查：`plan.strict_blocked()` 時，對每個 drift 衝突回報錯誤 `apply.strict-conflict`，附輸出名稱與目標路徑（03 §12「嚴格模式與 exit code」）。
 
-`preview` 在第 7 步後回傳計畫；第 8 步只在套用時阻擋，預覽照常回傳計畫，並在計畫中標出嚴格模式將不寫入任何輸出（FR-DRF-003）。`apply` 在第 8 步通過後到達 `AfterPreflight`，建立 `ApprovedPlan`，交給 `Executor::execute`，回傳它的回報。
+`preview` 在第 7 步後回傳計畫；第 8 步只在套用時阻擋，預覽照常回傳計畫，並在計畫中標出嚴格模式將不寫入任何輸出（FR-DRF-003）。`apply` 與 `apply_with_layout` 在第 8 步通過後到達 `AfterPreflight`，建立 `ApprovedPlan`，交給 `Executor::execute`，回傳它的回報。
 
-**前置條件**：套用時已取得鎖定，執行檔已呼叫 `RecoveryManager::clean_stale`；預覽時執行檔已呼叫 `report_stale`。
+**前置條件**：套用時已取得鎖定，執行檔已呼叫 `RecoveryManager::clean_stale`；預覽時執行檔已呼叫 `report_stale`。`apply_with_layout` 的 `layout` 已依 §5.2 檢查過，三個目錄互不包含。
+
+`apply_with_layout` 讓初始化把第 1 步建立的 `Layout` 直接交給套用：初始化剛寫入本機設定，`apply` 若再讀一次，結果取決於寫入是否已完成，形成時序上的耦合；初始化也只依賴 `ApplyUseCase`，測試可以換成假的套用。
 
 **後置條件**：
 
@@ -1862,7 +1875,7 @@ C4 的 `preview` 與 `apply` 分開，只有套用要求 `&WriteLock`。`ApplySe
 
 **責任**：準備來源目錄、建立或合併本機設定、記錄來源目錄的位置，並依選項執行第一次套用（03 S6、FR-INI-001–011）。`GitClient` 只負責把遠端 repo clone 到指定的目錄。
 
-**介面**（`init`）：
+**介面**：`GitClient` 在 `ports`，其餘在 `init`。
 
 ```rust
 pub trait GitClient {
@@ -1876,7 +1889,7 @@ pub enum GitError {
 
 pub struct InitializationService<'a> {
     fs: &'a dyn FsMutate, host: &'a HostContext, sync: &'a dyn SyncHook,
-    git: &'a dyn GitClient, apply: &'a ApplyService<'a>,
+    git: &'a dyn GitClient, apply: &'a dyn ApplyUseCase,
 }
 
 impl<'a> InitializationService<'a> {
@@ -1924,7 +1937,7 @@ platform 的實作以 `std::process` 執行 git。Linux 與 macOS 在子程序 e
    4. 清單不同或走訪失敗時，不刪除任何項目，以 `MoveDir` 移回正式位置，回報 `init.rollback-kept`，列出來源目錄的位置與不同的項目，由使用者確認後自行刪除再重試。移不回時（正式位置已被占用），回報暫存名稱的位置。
 
    比較包含狀態變更時間（ASM-23）：一般程式能把修改時間設回原值，Linux 與 macOS 上卻無法設定狀態變更時間，所以修改內容、大小不變又還原修改時間的情況也會被發現。Windows 的 `ChangeTime` 可由程式設回，同時還原兩個時間的修改偵測不到。另一個限制是比較之後到刪除單一項目之間的空窗：`RemoveTree` 逐項核對身分，能發現新增與替換，但同一個檔案在這段空窗內被就地修改時，仍會被刪除（§6.3 的空窗）。
-6. 指定了 `repo` 而且 `req.apply` 有值時，以 `ApplyService::apply` 執行第一次套用（FR-INI-001、FR-INI-011），回報放在 `apply`。沒有指定 `repo` 時不套用（04 §2）。
+6. 指定了 `repo` 而且 `req.apply` 有值時，以 `ApplyUseCase::apply_with_layout` 執行第一次套用，傳入第 1 步建立的 `Layout`，不重新讀取本機設定（FR-INI-001、FR-INI-011），回報放在 `apply`。沒有指定 `repo` 時不套用（04 §2）。
 
 **前置條件**：已取得鎖定，執行檔已呼叫 `RecoveryManager::clean_stale`。
 
@@ -2740,7 +2753,7 @@ core 的行為只取決於下列依賴，每一項都由呼叫端傳入（§3.1�
 
 ### 8.2 同步點
 
-同步點是 core 呼叫 `SyncHook` 的位置，用來在指定的時間點讓「外部程式」改動檔案。每次呼叫傳入同步點、操作種類，以及目標在 home 內的相對路徑：
+同步點是 core 呼叫 `SyncHook` 的位置，也就是測試接縫（test seam），用來在指定的時間點讓「外部程式」改動檔案。每次呼叫傳入同步點、操作種類，以及目標在 home 內的相對路徑：
 
 | 同步點 | 位置 |
 | --- | --- |
@@ -3114,7 +3127,7 @@ JSON 的型別定義在執行檔的 `output::json`（§9.10），由 core 的型
 | 所有子指令 | `--help`、`--version` | — | 參數錯誤、取不到鎖定、`XDG_*` 不合法（§5.1）、程式內部的錯誤 |
 
 - 套用的對應來自 B-5 與 FR-APL-006–008，`outcome()` 的判定見 §4.14。`apply` 回傳 `Ok` 時只看 `outcome()`；此時 `Diagnostics` 中只有清理的警告，不影響結果。
-- 初始化的第一次套用以 `ApplyService::apply` 回傳 `Err` 時，`InitializationResult::apply` 為 `None`，錯誤在 `Diagnostics` 中，所以回傳 `1`（FR-INI-011）。
+- 初始化的第一次套用以 `apply_with_layout` 回傳 `Err` 時，`InitializationResult::apply` 為 `None`，錯誤在 `Diagnostics` 中，所以回傳 `1`（FR-INI-011）。
 - 預覽與摘要只回答「計畫是否產生」：有 drift 衝突，或嚴格模式下套用會被阻擋，仍回傳 `0`，由輸出的 `blocked` 與各項目說明。IF-007 規定套用以外的子指令只以成功與失敗區分；`2` 留給 B-5 的「有保留的項目」。
 - `query refs` 有無法判定的輸出時回報錯誤，回傳 `1`，結果不會被當成完整的答案（FR-QRY-004、§4.9）。
 - 警告不影響 exit code，例如 Profile 啟用了不存在的輸出（§5.7）。
@@ -3165,12 +3178,12 @@ JSON 的型別定義在執行檔的 `output::json`（§9.10），由 core 的型
 | --- | --- | --- | --- |
 | Adapter | platform 的 `unix`、`windows` 實作檔案系統的四個 trait；`git` 實作 `GitClient`（§3.3）。core 的 `TemplateEngine` 包裝 MiniJinja，`TomlEditor` 包裝 toml_edit（§4.5、§4.7） | 外部 API 的形狀與 core 需要的不同：rustix 與 windows-sys 是各平台的系統呼叫，core 要的是「依觀測綁定的操作」。轉換集中在一個 module，外部 API 不出現在其他地方 | core 直接呼叫系統 API 或 MiniJinja，換平台、換套件或升級時要修改每個呼叫端；core 也無法只編譯一份邏輯（§3.1） |
 | Decorator | testkit 的 `FaultFs` 包裝任一檔案系統實作，把符合條件的呼叫改成失敗；`RecordingFs` 記錄每次呼叫（§8.3） | 測試要在指定的操作注入失敗，而不修改 platform 的實作。包裝後仍實作同樣的 trait，並轉交被包裝者的 `InstanceToken`，能通過 `WriteLock::bind`，core 不知道差別 | 在 platform 的實作中加入測試用的分支，發佈的程式就不是測試的程式（§8.2） |
-| Observer（只有一個觀察者） | `SyncHook`：core 在同步點呼叫 `reach`，通知目前的位置（§8.2） | 測試要在 core 執行到某一步時改動檔案系統，而 core 不能知道測試的存在 | 以 feature 開關在 core 中加入測試程式碼，或以時間等待碰運氣，結果無法重現 |
+| Test Seam（測試接縫） | `SyncHook`：core 在同步點呼叫 `reach`，傳入目前的位置；正式執行傳入什麼都不做的 `NoSync`（§8.2） | 測試要在 core 執行到某一步時改動檔案系統，而 core 不能知道測試的存在 | 以 feature 開關在 core 中加入測試程式碼，或以時間等待碰運氣，結果無法重現 |
 | Facade | `ApplyService` 對執行檔只提供 `preview` 與 `apply`；`InitializationService` 只提供 `initialize`（§4.15、§4.16） | 預覽與套用要以相同的順序呼叫載入、解析、預檢與規劃，FR-PLN-006 才成立；初始化要重用同一個套用流程（FR-INI-011） | 每個子指令各自排列步驟，順序不一致時預覽與套用的結果不同 |
 | Factory（靜態工廠方法） | platform 對外只提供 `default_fs()`，回傳實作四個 trait 的型別，依 `#[cfg]` 選擇 `unix` 或 `windows`（§3.3） | 執行檔與 testkit 不必知道具體的型別，也不必寫 `#[cfg]` | 平台的選擇散在每個建立檔案系統實作的地方 |
 | Command（GoF） | `FsOp` 以資料表示一個操作，交給 `FsMutate::prepare`；`Done` 記下已生效的操作與回復它需要的資料，`RecoveryManager` 依相反順序回復（§4.10、§4.13） | 回復必須知道本批做過哪些操作，以及每個操作要怎麼撤銷（§6.6 的回復表） | 回復要從計畫重新推算做過什麼，失敗發生在操作中途時無法確定 |
 
-Command 不在 Valente Ch.6 介紹的模式中，名稱取自 GoF。回復快照的角色接近 Memento：`RecoveryManager` 保存操作前的內容，但不讓其他類別讀取。
+`SyncHook` 原本列為只有一個觀察者的 Observer。Observer 讓多個觀察者訂閱狀態的變化；`SyncHook` 沒有訂閱，也只有一個呼叫對象，用途是讓測試插入，所以改稱 Test Seam。Test Seam 與 Command 都不在 Valente Ch.6 介紹的模式中，Command 的名稱取自 GoF。回復快照的角色接近 Memento：`RecoveryManager` 保存操作前的內容，但不讓其他類別讀取。
 
 ### 10.2 以型別表示前置條件
 
@@ -3244,8 +3257,8 @@ Valente 以 conceptual integrity 指系統的一致性：同類的問題以同�
 | `Planner` | `targets` 與 `plan` 都從設定與觀測推出計畫 | `FsObserve`、`HostContext`、`Layout`、`PlanInput` 的八項資料 | 不接收 `AnalysisContext`，避免 `plan` 與 `preflight` 循環（§4.12） | 通過 |
 | `RecoveryManager` | 本批的快照與回復，以及跨批次的殘留清理 | `BoundFs`、`FsObserve`、`FsLockProbe`、`Layout`、`SyncHook`、`LoadedState` | 修正前回傳 `exec` 的型別，形成循環 | 修正後通過（D4、D6）；兩種責任見 A3 |
 | `Executor` | 執行計畫、提交狀態、交給回復 | `FsMutate`、`WriteLock`、`StateStore`、`RecoveryManager`、`SyncHook`、`ApprovedPlan` | — | 通過 |
-| `ApplyService` | Facade，只排列步驟，沒有自己的判定 | 依賴最多：`ConfigLoader`、`StateStore`、`ValueResolver`、`SourceLoader`、`Planner`、`PreflightChecker`、`Executor` | Facade 的出向依賴多是預期的，依賴的都是公開介面；入向依賴只有執行檔與 `InitializationService` | 通過 |
-| `InitializationService` | 準備來源目錄與本機設定，重用套用 | `FsMutate`、`WriteLock`、`GitClient`、`ApplyService`、`ConfigLoader`、`TomlEditor` | DIP：git 經由 trait | 通過 |
+| `ApplyService` | Facade，只排列步驟，沒有自己的判定 | 依賴最多：`ConfigLoader`、`StateStore`、`ValueResolver`、`SourceLoader`、`Planner`、`PreflightChecker`、`Executor` | Facade 的出向依賴多是預期的，依賴的都是公開介面；入向依賴只有執行檔，`InitializationService` 經由 `ApplyUseCase` | 通過 |
+| `InitializationService` | 準備來源目錄與本機設定，重用套用 | `FsMutate`、`WriteLock`、`GitClient`、`ApplyUseCase`、`ConfigLoader`、`TomlEditor` | DIP：git 經由 trait | 通過 |
 | `GitClient`（trait） | 只有 clone | — | ISP、DIP | 通過 |
 | 執行檔的 `run`、`output` | 組合 platform 與 core；轉換輸出 | core 與 platform 的公開介面 | 規則不在執行檔重做（§9） | 通過 |
 
@@ -3281,6 +3294,7 @@ core 另外啟用 `clippy::unwrap_used` 與 `clippy::expect_used`（§11.1）。
 | D6 | `clean_stale` 與 `report_stale` 接收完整的 `Layout`。初始化在決定來源目錄之前就要清理，執行檔因此要重做 §4.16 第 1 步；每個查詢也要先讀本機設定才能提示殘留 | 耦合 | 改為接收 `HostContext`，只用狀態目錄與設定目錄；新增 `Layout::txn_root`（§4.3、§4.13、§9.3） |
 | D7 | 代碼 `docedit.mixed-line-endings` 以內部 module 的名稱當前綴，使用者看不到 `docedit` | conceptual integrity（命名） | 改為 `config.mixed-line-endings`，與 §9.5 的前綴規則一致（§4.7、§4.8、§4.16） |
 | D8 | `FileSystem` 把唯讀、鎖定準備與寫入放在同一個 trait：唯讀的 `Planner`、`QueryService` 也看得到寫入方法，而 `ensure_private_dir` 與 `lock` 不要求鎖定就能呼叫；`WriteLock` 也沒有與建立它的實作綁定。原本列為接受的 A1 | ISP、封裝 | 拆成 `FsObserve`、`FsLockProbe`、`FsLockAcquire`、`FsMutate`；寫入方法改要求 `BindProof`；`WriteLock` 只由 core 的 `acquire` 建立，以 `InstanceToken` 與 `bind` 核對實作（§3.2、§4.10、§11.3；SDS W-1） |
+| D9 | `GitClient` 定義在第 3 層的 `init`，由 platform 實作，platform 因此依賴第 3 層；`InitializationService` 依賴具體的 `ApplyService`，第一次套用又重新讀取剛寫入的本機設定；`SyncHook` 被歸為 Observer | 依賴方向、DIP、命名 | `GitClient` 移到 `ports`；新增 `ApplyUseCase::apply_with_layout`，初始化傳入已驗證的 `Layout`；`SyncHook` 改稱 Test Seam（§3.2、§4.15、§4.16、§10.1；SDS W-3） |
 
 接受、不修改的問題：
 
@@ -3531,7 +3545,7 @@ DC-002 的驗收（記錄初始化並套用時建立與修改的所有檔案）�
 | FR-INI-007 | 延後 | §1.2 |
 | FR-INI-008 | 以 `TomlEditor` 只修改指定的值 | §4.16、§5.8 |
 | FR-INI-009、FR-INI-010 | 先 clone 到暫存目錄，再以不覆蓋的改名移入；失敗時刪除暫存目錄 | §4.16、§6.3 |
-| FR-INI-011 | 第一次套用就是 `ApplyService::apply` | §4.16、§9.7 |
+| FR-INI-011 | 第一次套用就是 `ApplyService` 的 `apply_with_layout`，與一般套用共用流程 | §4.16、§9.7 |
 
 **3.3–3.5 效能、邏輯資料與設計限制**
 

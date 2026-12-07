@@ -58,7 +58,7 @@ flowchart TB
         name["name"]
         host["host"]
         path["path"]
-        ports["ports<br/>檔案系統 trait、WriteLock、BoundFs"]
+        ports["ports<br/>檔案系統 trait、GitClient、<br/>WriteLock、BoundFs、SyncHook"]
         layout["layout"]
     end
 
@@ -66,7 +66,7 @@ flowchart TB
     L2 --> L1
     L1 --> L0
 
-    init -.-> apply
+    init -. "ApplyUseCase" .-> apply
     preflight -.-> plan
     exec -.-> plan
     exec -.-> recovery
@@ -674,9 +674,14 @@ classDiagram
 ```mermaid
 classDiagram
     direction TB
+    class ApplyUseCase {
+        <<interface>>
+        +apply_with_layout(lock, layout, req, diags) Checked~ApplyReport~
+    }
     class ApplyService {
         +preview(req, diags) Checked~ApplyPlan~
         +apply(lock, req, diags) Checked~ApplyReport~
+        +apply_with_layout(lock, layout, req, diags) Checked~ApplyReport~
     }
     class ApplyRequest {
         +choices Choices
@@ -778,6 +783,7 @@ classDiagram
     }
     class BoundFs
 
+    ApplyService ..|> ApplyUseCase
     ApplyService ..> ApplyRequest
     ApplyService ..> Planner
     ApplyService ..> PreflightChecker
@@ -811,7 +817,7 @@ classDiagram
 
 ## 9. 詳細類別圖 D7：初始化
 
-對應 §4.16。`GitClient` 只把 repo clone 到 `InitializationService` 經由 `BoundFs` 建立的暫存目錄；第一次套用重用 `ApplyService`。
+對應 §4.16。`GitClient` 定義在 `ports`，只把 repo clone 到 `InitializationService` 經由 `BoundFs` 建立的暫存目錄。第一次套用經由 `ApplyUseCase::apply_with_layout`，傳入已驗證的 `Layout`，實作是 `ApplyService`。
 
 ```mermaid
 classDiagram
@@ -836,6 +842,10 @@ classDiagram
         <<interface>>
         +clone_into(url, dest HeldDir) Result
     }
+    class ApplyUseCase {
+        <<interface>>
+        +apply_with_layout(lock, layout, req, diags) Checked~ApplyReport~
+    }
     class ApplyService
     class ConfigLoader
     class TomlEditor
@@ -854,7 +864,8 @@ classDiagram
     InitializationService ..> ConfigLoader : 讀取本機設定
     InitializationService ..> TomlEditor : 合併本機設定
     InitializationService ..> Layout
-    InitializationService ..> ApplyService : 第一次套用
+    InitializationService ..> ApplyUseCase : 第一次套用
+    ApplyService ..|> ApplyUseCase
     InitializationService ..> WriteLock : 要求
     WriteLock ..> BoundFs : bind
 ```
