@@ -204,7 +204,7 @@ classDiagram
 
 ## 4. 詳細類別圖 D2：值的解析、範本與預檢
 
-對應 §4.4–§4.6。`TemplateValues` 只由 `PreflightChecker.check_inputs` 建立，`CompiledTemplate.render` 只接受它，未通過檢查的值因此無法進入範本。`TargetSet`、`ApplyPlan`、`StateLoadResult` 與 `FsObserve` 在 §4.10–§4.12 定義（D5、D6），這裡只畫出依賴。`SourceLoader` 只持有唯讀的 `FsObserve`。`TemplateEngine` 依 `RenderLimits` 限制渲染的指令數、遞迴深度與輸出大小。`Resolved` 的欄位私有，只由 `ValueResolver` 建立；Profile 層的來源以 `RuleId` 表示，有 `id` 的條件在編輯後仍可辨認。
+對應 §4.4–§4.6。`TemplateValues` 只由 `PreflightChecker.check_inputs` 建立，`CompiledTemplate.render` 只接受它，未通過檢查的值因此無法進入範本。`TargetSet`、`ApplyPlan`、`StateLoadResult` 與 `FsObserve` 在 §4.10–§4.12 定義（D5、D6），這裡只畫出依賴。`SourceLoader` 只持有唯讀的 `FsObserve`。`PreflightChecker.check_plan` 在寫入前擋下上層有非目錄項目的建立項目（`target.ancestor-not-dir`）。`TemplateEngine` 依 `RenderLimits` 限制渲染的指令數、遞迴深度與輸出大小。`Resolved` 的欄位私有，只由 `ValueResolver` 建立；Profile 層的來源以 `RuleId` 表示，有 `id` 的條件在編輯後仍可辨認。
 
 ```mermaid
 classDiagram
@@ -696,7 +696,7 @@ classDiagram
 
 ## 8. 詳細類別圖 D6：規劃、執行與回復
 
-對應 §4.12–§4.15，細化 03 的 C3 與 C4 的套用部分。`DesiredContent` 只由 `Planner` 建立，`ApprovedPlan` 只由 `ApplyService` 在預檢與模式檢查通過後建立；`Executor` 只接收 `ApprovedPlan`，只寫入 `DesiredContent` 的位元組。`Planner` 只持有 `FsObserve`；`Executor` 以 `WriteLock::bind` 取得 `BoundFs`，交給 `RecoveryManager` 與 `StateStore`。`RecoveryManager::temp_name` 委派給它持有的 `TempJournal`，`StagedTemp` 只由 `TempJournal` 發行。`ApplyPlan` 不公開規劃時的 `LoadedState`，`Executor` 經由 `ApprovedPlan::state_base`（`pub(crate)`，圖中以 `~` 表示）取得。`ApplyOutcome` 的七個值與 exit code 的對應都在 core（§9.7）。`Planner::plan` 逐項累計 `PlanBudget`，超過時停止渲染與讀取。
+對應 §4.12–§4.15，細化 03 的 C3 與 C4 的套用部分。`DesiredContent` 只由 `Planner` 建立，`ApprovedPlan` 只由 `ApplyService` 在預檢與模式檢查通過後建立；`Executor` 只接收 `ApprovedPlan`，只寫入 `DesiredContent` 的位元組。`Planner` 只持有 `FsObserve`；`Executor` 以 `WriteLock::bind` 取得 `BoundFs`，交給 `RecoveryManager` 與 `StateStore`。`RecoveryManager::temp_name` 委派給它持有的 `TempJournal`，`StagedTemp` 只由 `TempJournal` 發行。`ApplyPlan` 不公開規劃時的 `LoadedState`，`Executor` 經由 `ApprovedPlan::state_base`（`pub(crate)`，圖中以 `~` 表示）取得。`ApplyOutcome` 的七個值與 exit code 的對應都在 core（§9.7）。`Planner::plan` 逐項累計 `PlanBudget`，超過時停止渲染與讀取。回復本批建立的目錄時，其中有其他程式放入的項目就保留，記為 `RecoveryFailureKind::DirNotEmpty`。
 
 ```mermaid
 classDiagram
@@ -815,6 +815,19 @@ classDiagram
         +failures Vec~RecoveryFailure~
         +state StateRecovery
     }
+    class RecoveryFailure {
+        +at HomePath
+        +reason RecoveryFailureKind
+        +backup Option~HomePath~
+    }
+    class RecoveryFailureKind {
+        <<enumeration>>
+        Changed
+        SnapshotMismatch
+        Occupied
+        DirNotEmpty
+        Fs(FsError)
+    }
     class TempJournal {
         +open(bound, state_dir, op_id)$ Result~TempJournal~
         +stage(target) Result~StagedTemp~
@@ -868,6 +881,8 @@ classDiagram
     ApplyReport ..> ApplyOutcome : 計算
     ApplyReport *-- "0..*" ItemResult
     ApplyReport *-- "0..1" RecoveryReport
+    RecoveryReport *-- "0..*" RecoveryFailure
+    RecoveryFailure --> RecoveryFailureKind
 ```
 
 ## 9. 詳細類別圖 D7：初始化

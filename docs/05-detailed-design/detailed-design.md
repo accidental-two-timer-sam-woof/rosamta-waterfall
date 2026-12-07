@@ -937,7 +937,8 @@ impl PreflightChecker {
 | 目標 | 目標位於保留位置、是保留目錄的上層，或檔名含 `.rosamta-tmp.`（§5.2） | FR-PLN-007、DATA-005 | `preflight.reserved` |
 | 目標 | 目標的某一層上層目錄是連結（§6.1） | DC-002、SEC-002 | `preflight.linked-parent` |
 | 目標 | 走訪目標的上層目錄失敗，例如權限不足（§4.12） | FR-PLN-007 | `preflight.target-path` |
-| 計畫 | 必須操作的目標或來源的類型不受支援，包括目標的某一層上層不是目錄（04 §3.1、§4.12） | FR-PLN-007、DC-003 | `preflight.unsupported-type` |
+| 計畫 | 必須操作的目標或來源的類型不受支援（04 §3.1、§4.12） | FR-PLN-007、DC-003 | `preflight.unsupported-type` |
+| 計畫 | 要建立的目標，某一層上層存在但不是目錄（`Missing` 的 `blocker`），而且不是本批要刪除的舊輸出：未受管理的檔案、保留的舊輸出或連結。列出那一層的路徑與類型（§4.12） | FR-PLN-007、DC-003 | `target.ancestor-not-dir` |
 | 計畫 | 要接管的連結與狀態目錄不在同一個檔案系統（§6.5） | SEC-002 | `preflight.backup-device` |
 | 計畫 | 整批的期望內容與預覽保留的目前內容超過 `PlanBudget`（256 MiB），列出最大的幾個輸出。由 `Planner::plan` 逐項累計時回報（§4.12） | USE-001 | `plan.budget-exceeded` |
 | 計畫 | `--overwrite`、`--accept`、`--delete-modified` 指定的路徑不在計畫中（錯誤），或不是 drift 衝突、已修改的舊輸出（警告）。由 `Planner::plan` 比對時回報（§4.12） | FR-DRF-005、FR-DRF-006、FR-DRF-014 | `choices.unknown-target`、`choices.no-conflict` |
@@ -1695,7 +1696,7 @@ C3 的 `action`、`disposition` 在本節以 enum 表示，保留原因隨 `Reta
 - 沒有被啟用輸出比對到的紀錄，各產生一個清除項目，依 §5.11 的清除表。觀測遇到 `LinkInPath` 時為 `Retain(LocationUnconfirmed)`；位於保留位置時為 `Retain(Reserved)`；已修改而 `choices` 指定刪除時為 `Resolve(Delete)`。
 - 嚴格模式：drift 衝突一律為 `Retain(DriftConflict)`，不套用 `choices`（03 §12「嚴格模式與 exit code」），`strict_blocked()` 為 `true`。
 - `Selector::Path` 以與 `targets` 相同的正規化轉成位置鍵，再與項目比較。不對應計畫中的任何項目時，回報錯誤 `choices.unknown-target`：多半是路徑打錯，照常套用會讓使用者以為指定生效，`plan` 因此回傳 `Err`。對應到項目，但該項目不是 drift 衝突（`drift`）或已修改的舊輸出（`delete_modified`）時，回報警告 `choices.no-conflict`：指定沒有作用，但計畫本身正確。同一個項目同時被指定覆寫與接受時，回報錯誤 `apply.choice-conflict`；`All` 與 `Path` 都指定時，`Path` 優先。
-- 順序：先列清除項目，再列啟用輸出，各自依 `target` 排序。清除在前，舊輸出刪除後空出的路徑才能給新輸出使用。新目標的某一層上層是本批要刪除的舊輸出時，該項目的觀測改為「從那一層起不存在」；上層是其他非目錄的項目（`blocker`）時，`check_plan` 回報 `preflight.unsupported-type`。
+- 順序：先列清除項目，再列啟用輸出，各自依 `target` 排序。清除在前，舊輸出刪除後空出的路徑才能給新輸出使用。新目標的某一層上層是本批判定為刪除（`Delete`）的舊輸出時，該項目的觀測改為「從那一層起不存在」；上層是其他非目錄的項目（`blocker`），例如未受管理的檔案、保留的舊輸出或連結時，`check_plan` 在寫入任何檔案之前回報 `target.ancestor-not-dir`。不在預檢擋下，執行到這一項的 `CreateDir` 才失敗，前面已完成的項目都要回復。
 - `Planner` 只持有 `FsObserve`，編譯期就無法寫入（FR-PLN-004）。
 
 **錯誤**：`template.render`、`template.fuel-exhausted`、`template.output-too-large`（§4.5）；`plan.budget-exceeded`；`apply.choice-conflict`、`choices.unknown-target`、`choices.no-conflict`（警告）；觀測時的讀取失敗為 `plan.inspect-failed`，附路徑與作業系統的錯誤。
@@ -1780,8 +1781,15 @@ pub struct RecoveryReport {
 }
 pub struct RecoveryFailure {
     pub at: HomePath,
-    pub reason: RecoveryFailureKind,        // Changed、SnapshotMismatch、Occupied、Fs(FsError)
+    pub reason: RecoveryFailureKind,
     pub backup: Option<HomePath>,           // 接管過的目標無法回復時，備份的位置（§5.12）
+}
+pub enum RecoveryFailureKind {
+    Changed,          // 回復前的核對不符
+    SnapshotMismatch, // 快照的 SHA-256 與擷取時不同（A16）
+    Occupied,         // 位置已被占用（A22）
+    DirNotEmpty,      // 本批建立的目錄中有其他程式放入的項目，保留目錄與項目
+    Fs(FsError),
 }
 ```
 
@@ -1801,7 +1809,7 @@ pub struct RecoveryFailure {
 - journal 的最後一行不完整或 CRC32 不符時，視為程序中止時寫到一半，略過這一行；該暫存檔在登記寫完之前還沒建立。其他行的 CRC32 不符或無法解析時，這個 journal 不可信，不刪除它列出的任何檔案，保留整個目錄，回報警告 `recovery.journal-corrupt`。
 - 每個暫存檔刪除前，依 §6.3 從 home 走訪到 `parent`，路徑中沒有連結、目錄的身分等於 `dir_id`、名稱符合上述格式，才以 `DeleteFile` 刪除。
 
-**錯誤**：`begin`、`temp_name`、`capture` 回傳 `FsError`，觀測失效為 `FsErrorKind::Stale`，由 `Executor` 加上項目轉成 `ExecError`（§4.14）。`ExecError` 定義在 `exec`，而 `exec` 依賴 `recovery`，`recovery` 因此不使用它。`RecoveryFailureKind` 的每個值有固定的字串：`recovery.changed`（回復前的核對不符）、`recovery.snapshot-mismatch`、`recovery.occupied`（位置已被占用，A22）、`recovery.failed`（附作業系統的錯誤）。警告：`apply.cleanup`、`apply.stale-batch`、`lock.apply-in-progress`、`recovery.journal-corrupt`。
+**錯誤**：`begin`、`temp_name`、`capture` 回傳 `FsError`，觀測失效為 `FsErrorKind::Stale`，由 `Executor` 加上項目轉成 `ExecError`（§4.14）。`ExecError` 定義在 `exec`，而 `exec` 依賴 `recovery`，`recovery` 因此不使用它。`RecoveryFailureKind` 的每個值有固定的字串：`recovery.changed`（回復前的核對不符）、`recovery.snapshot-mismatch`、`recovery.occupied`（位置已被占用，A22）、`recovery.dir-not-empty`、`recovery.failed`（附作業系統的錯誤）。警告：`apply.cleanup`、`apply.stale-batch`、`lock.apply-in-progress`、`recovery.journal-corrupt`。
 
 **隱藏的設計決定**：快照的命名與保存位置；回復的順序；備份在回復後的處理。journal 的格式與暫存檔的命名只在 `TempJournal`。
 
@@ -2567,7 +2575,12 @@ removed = true
 
 **home**：執行檔啟動時以 Rust 的 `std::env::home_dir` 取得 home，放進 `HostContext`，整次執行使用同一個值。Linux 與 macOS 取環境變數 `HOME`，未設定或為空時查詢使用者資料庫（`getpwuid_r`）；Windows 取 `USERPROFILE`，未設定或為空時呼叫 `GetUserProfileDirectoryW`。測試因此可以用環境變數指定 home（§8.1）。
 
-home 必須是存在的目錄，而且是絕對路徑；否則除了顯示說明以外的子指令都回報 home 的值與原因，回傳 `1`。home 本身與它上層的路徑可以含連結，例如 `/home` 連到 `/var/home` 的系統，這是系統的配置，不在 rosamta 檢查的範圍內（ASM-05）。啟動時開啟 home 並持有它的 handle，記下檔案身分與實際路徑（Linux 與 macOS 用 `realpath`，Windows 用 `GetFinalPathNameByHandleW`）。之後所有的走訪都從這個 handle 開始。Windows 上這個 handle 不含 `FILE_SHARE_DELETE`，執行期間 home 不能被改名（ASM-08）。
+home 必須是存在的目錄，而且是絕對路徑，不得是檔案系統的根目錄（`/`、`C:\`）；也必須屬於目前的使用者，其他帳號不能寫入：
+
+- Linux 與 macOS：以 home 的 handle `fstat`，`st_uid == geteuid()`，而且 `mode & 0o002 == 0`（不是 world-writable）。判斷是 core `host` 的純邏輯 `validate_unix_home_metadata(home, st_uid, euid, mode)`，platform 只取得 `fstat` 的結果，三平台的 CI 都能測試。
+- Windows：擁有者是目前的使用者，DACL 沒有授予 `Everyone` 或 `Users` 寫入的權限。
+
+任一項不符時，除了顯示說明以外的子指令都回報 `host.home-invalid`，附 home 的值與原因，回傳 `1`。`HOME=/tmp` 這類共用目錄（`1777`）會被擋下：其他帳號能在其中預先放入連結或檔案，rosamta 的觀測與綁定就無法保護輸出。容器與 CI 建立的臨時 home 屬於執行者，可以通過；`HOME` 與使用者資料庫的 home 不同時不另外警告。home 本身與它上層的路徑可以含連結，例如 `/home` 連到 `/var/home` 的系統，這是系統的配置，不在 rosamta 檢查的範圍內（ASM-05）。啟動時開啟 home 並持有它的 handle，記下檔案身分與實際路徑（Linux 與 macOS 用 `realpath`，Windows 用 `GetFinalPathNameByHandleW`）。之後所有的走訪都從這個 handle 開始。Windows 上這個 handle 不含 `FILE_SHARE_DELETE`，執行期間 home 不能被改名（ASM-08）。
 
 **展開與正規化**：manifest 的 `target`、本機設定的 `source` 與 `XDG_*` 變數，依下列步驟轉成 home 內的相對路徑：
 
@@ -2636,20 +2649,22 @@ Windows 的目錄 handle 擋下了改名（ASM-08），步驟 4 是多一層保�
 
 | 操作 | Linux、macOS | Windows |
 | --- | --- | --- |
-| 建立 | 暫存檔寫好後 `linkat(P, 暫存檔, P, N)`，再以 `unlinkat` 移除暫存檔的名稱。N 已存在時 `linkat` 以 `EEXIST` 失敗，不覆蓋（ASM-16） | `MoveFileExW(暫存檔, N, MOVEFILE_WRITE_THROUGH)`，不指定 `MOVEFILE_REPLACE_EXISTING`，N 已存在時失敗（ASM-16） |
-| 取代 | 交換式改名：以 `renameat2(RENAME_EXCHANGE)`（Linux）或 `renameatx_np(RENAME_SWAP)`（macOS）交換暫存檔與 N（ASM-17）。交換後，暫存檔的名稱指向被取代的檔案；核對它的身分與版本仍是觀測所見，不符時再交換一次換回來 | 以 `FILE_READ_DATA` 開啟目標，共用模式只有 `FILE_SHARE_READ`，核對身分與版本；持有期間其他程序無法改名、刪除或寫入目標（ASM-18）。核對後關閉，立即 `MoveFileExW(MOVEFILE_REPLACE_EXISTING \| MOVEFILE_WRITE_THROUGH)`（ASM-02） |
+| 建立 | 暫存檔寫好後 `linkat(P, 暫存檔, P, N)`，再以 `unlinkat` 移除暫存檔的名稱。N 已存在時 `linkat` 以 `EEXIST` 失敗，不覆蓋（ASM-16） | 以暫存檔的 handle 設定 `FileRenameInfoEx`，`RootDirectory` 為 P，不指定 `FILE_RENAME_FLAG_REPLACE_IF_EXISTS`（ASM-24）。不支援時改用 `MoveFileExW(暫存檔, N, MOVEFILE_WRITE_THROUGH)`，不指定 `MOVEFILE_REPLACE_EXISTING`。兩者在 N 已存在時都失敗（ASM-16） |
+| 取代 | 交換式改名：以 `renameat2(RENAME_EXCHANGE)`（Linux）或 `renameatx_np(RENAME_SWAP)`（macOS）交換暫存檔與 N（ASM-17）。交換後，暫存檔的名稱指向被取代的檔案；核對它的身分與版本仍是觀測所見，不符時再交換一次換回來 | 以 `FILE_READ_DATA` 開啟目標，共用模式為 `FILE_SHARE_READ \| FILE_SHARE_DELETE`，不含 `FILE_SHARE_WRITE`，核對身分與版本；持有期間其他程序無法寫入目標。持有這個 handle，以暫存檔的 handle 設定 `FileRenameInfoEx`，旗標為 `FILE_RENAME_FLAG_REPLACE_IF_EXISTS \| FILE_RENAME_FLAG_POSIX_SEMANTICS`，`RootDirectory` 為 P（ASM-24）。磁碟區不支援時（FAT32、exFAT 等），改為共用模式只有 `FILE_SHARE_READ`（ASM-18），核對後關閉，立即 `MoveFileExW(MOVEFILE_REPLACE_EXISTING \| MOVEFILE_WRITE_THROUGH)`（ASM-02） |
 | 刪除 | 以 `renameat` 把 N 改成暫存檔名稱，核對它的身分與版本，相符才 `unlinkat`；不符時以不覆蓋的改名移回 N（ASM-16）。被換入的可能是目錄，`linkat` 無法為目錄建立名稱，所以不用「建立」的方式 | 以 `DELETE \| FILE_READ_DATA` 開啟，共用模式只有 `FILE_SHARE_READ`，核對身分與版本後設定 `FileDispositionInfo`（ASM-10、ASM-18） |
 | 變更權限 | `openat(O_NOFOLLOW \| O_NONBLOCK)` 開啟，核對身分與版本後 `fchmod` | 不適用（§5.4） |
-| 建立目錄 | `mkdirat(P, N)`，再以 `O_NOFOLLOW` 開啟並記下身分 | `CreateDirectoryW`，再依 §6.1 開啟並記下身分 |
+| 建立目錄 | `mkdirat(P, N, 0777)`，權限為 `0777` 去掉 umask；再以 `O_NOFOLLOW` 開啟並記下身分 | `CreateDirectoryW`，繼承上層的 DACL；再依 §6.1 開啟並記下身分 |
+| 刪除目錄（回復） | 核對身分後 `unlinkat(P, N, AT_REMOVEDIR)`，只能刪除空目錄 | 核對身分後設定 `FileDispositionInfo`，只能刪除空目錄 |
 
 取代與刪除都先把舊檔移到另一個名稱、確認無誤後才放手：被換入的檔案、特殊檔案，或在最後一次核對後對原檔的就地修改，都會在交換或移開後被發現，並移回原位保留（A18、A19）。建立不覆蓋，所以最後一次確認位置為空之後才出現的檔案也會保留（A15）。
 
-**剩下的空窗**：Windows 的取代，在關閉 handle 到 `MoveFileExW` 之間仍有空窗；Linux 與 macOS 的檔案系統不支援交換時（`EINVAL` 或 `ENOTSUP`），改用 `renameat` 直接取代，在最後一次核對與 `renameat` 之間也有空窗（ASM-07）。空窗內被換入的檔案或對原檔的修改會被取代掉，事後也無法發現。這段空窗只有一次系統呼叫的長度，位於同一個 `Prepared::execute` 呼叫內部，§8 的同步點都在它之外。
+**剩下的空窗**：Windows 的取代改用 `FileRenameInfoEx` 後，核對的 handle 持有到改名完成，沒有空窗；退回 `MoveFileExW` 時，在關閉 handle 到 `MoveFileExW` 之間仍有空窗；Linux 與 macOS 的檔案系統不支援交換時（`EINVAL` 或 `ENOTSUP`），改用 `renameat` 直接取代，在最後一次核對與 `renameat` 之間也有空窗（ASM-07）。空窗內被換入的檔案或對原檔的修改會被取代掉，事後也無法發現。這段空窗只有一次系統呼叫的長度，位於同一個 `Prepared::execute` 呼叫內部，§8 的同步點都在它之外。
 
 **管理與初始化的寫入**（04 §3.3 末段、A7、A12）沿用同一套操作：
 
 - manifest 與本機設定的修改用「取代」，被取代的必須是讀取時的版本。使用者在指令執行期間以編輯器修改了檔案時，指令回報失敗，保留使用者的版本。原本不存在的本機設定用「建立」。
 - 納入管理的來源副本用「建立」。預定位置在最後一次確認後才被占用時，依 §5.4 改用下一個名稱。寫入順序是先建立副本、再修改 manifest；manifest 修改失敗時刪除本次建立的副本。
+- 輸出的上層目錄不存在時，`Executor` 以「建立目錄」依序建立，權限是上表的預設值。第一版沒有宣告目錄權限的方式：`~/.ssh` 這類需要私有權限的目錄不存在時，建立出來的權限是 `0777` 去掉 umask（通常是 `0755`），Windows 繼承上層的 DACL。這列為已知的限制，使用者須先自行建立私有的上層目錄（§12.3）。`private` 只用於 rosamta 自己的狀態目錄與備份目錄（§6.5）。
 - 初始化在 clone 與 checkout 之間寫入的 `.git/info/attributes`，以持有的暫存目錄為起點建立，不跟隨連結（§4.16）。它與 git 寫入的檔案一樣，位置由持有的暫存目錄限制，不另外記錄觀測。
 - 初始化取得遠端來源時，先 clone 到正式位置所在目錄中的 `.<名稱>.rosamta-tmp.<程序編號>.<序號>/`，確保與正式位置在同一個檔案系統，再以不覆蓋的方式把整個目錄改名到正式位置：Linux 用 `renameat2(RENAME_NOREPLACE)`，macOS 用 `renameatx_np(RENAME_EXCL)`，Windows 用不指定取代的 `MoveFileExW`（ASM-16）。git 的寫入不經由 rosamta 的 handle，改以下列方式限制在暫存目錄內（ASM-22，pilot P7）：Linux 與 macOS 以 `fchdir` 進入持有的暫存目錄後，依序執行 `git clone --no-checkout -- <url> .`、寫入 `.git/info/attributes`、`git checkout -f HEAD`（§4.16）；Windows 在三個步驟期間持有 home 到暫存目錄的每一層，不含 `FILE_SHARE_DELETE`（ASM-08）。clone 結束後，不論 git 成功與否，依步驟 4 確認路徑仍通往持有的暫存目錄。Linux 與 macOS 上仍有兩種情況：最後一次核對之後，暫存目錄或它的上層被整個搬到 home 外時，clone 寫入搬出去的目錄（同 ASM-06）；clone 進行中路徑上的目錄被換成連結時，git 已改用絕對路徑，之後的寫入可能經由連結落在 home 外。clone 後核對時路徑仍是改變後的狀態，兩者才會被發現，依 §4.16 回報，不刪除可能在 home 外的檔案。路徑在核對之前被還原時，核對通過，初始化依 git 的結果繼續：目錄被換成連結的期間，git 經由連結寫入的檔案可能留在 home 外，rosamta 無法發現。Linux 與 macOS 無法阻止其他程式替換路徑上的目錄，這個情況不另外處理。SRS 3.5 節把這些情況列入 DC-002 的適用範圍（SRS 1.4 版）。
 
@@ -2704,7 +2719,7 @@ Windows 的目錄 handle 擋下了改名（ASM-08），步驟 4 是多一層保�
 本節細化 03 S5。預檢通過後，`Executor` 依下列步驟執行：
 
 1. **開始**：狀態檔存在時，依 §6.5 擷取它的快照，核對與首次載入的版本相同（A25）；不存在時記下「不存在」。失敗時不改動任何目標。
-2. **逐項處理**：依計畫的順序處理每個項目，順序與預覽列出的相同。保留的項目不動。要改動目標的項目，先擷取快照、需要時製作接管備份，再依 §6.3 執行。只更新紀錄的項目不動目標。任何一步失敗或觀測失效，停止處理後續項目，進入回復。
+2. **逐項處理**：依計畫的順序處理每個項目，順序與預覽列出的相同。保留的項目不動。要建立的目標，先由淺到深建立不存在的上層目錄，每一個記為 `Done::DirCreated`；權限依 §6.3 的預設值，不能宣告（已知限制，§12.3）。要改動目標的項目，先擷取快照、需要時製作接管備份，再依 §6.3 執行。只更新紀錄的項目不動目標。任何一步失敗或觀測失效，停止處理後續項目，進入回復。
 3. **提交前重檢**：依 04 §3.3，核對所有預定回報完成的項目，包括「不變」與只更新紀錄的項目。建立或更新的目標仍是本批寫入的檔案，內容與適用的權限都相同；刪除的目標仍不存在；其餘項目的身分、版本與宣告的權限仍與觀測相同。狀態檔仍是首次載入的版本。任何一項不符就是觀測失效。
 4. **提交狀態**：狀態有變更時，把新狀態寫成暫存檔，依 §6.3 取代狀態檔，被取代的必須是首次載入的版本（A23）；原本沒有狀態檔時用「建立」。
 5. **完成確認**：再做一次步驟 3 的核對；狀態檔改為核對它是本批寫入的檔案（有提交時），或仍是首次載入的版本（無須提交時）。通過才判定批次完成（A17、A26）。
@@ -2721,7 +2736,7 @@ Windows 的目錄 handle 擋下了改名（ASM-08），步驟 4 是多一層保�
 | 接管連結 | 同上 | 把備份改名回目標路徑，取代本批寫入的檔案（§7.4） |
 | 刪除 | 父目錄仍在原位，目標仍不存在 | 以快照的內容與原權限依 §6.3 建立；位置已被占用時不覆蓋（A22） |
 | 變更權限 | 目標的身分與內容未變，權限仍是本批設定的值 | 以 `fchmod` 改回原權限 |
-| 建立目錄 | 仍是本批建立的目錄，而且是空的 | 刪除；不符時保留，不算回復失敗 |
+| 建立目錄 | 仍是本批建立的目錄（身分相同），而且是空的 | 由深到淺，依 §6.3 刪除空目錄。身分不同時記為 `Changed`；身分相同而其中有其他程式放入的項目時，保留目錄與那些項目，記為 `RecoveryFailureKind::DirNotEmpty`，列出目錄的位置（FR-APL-004） |
 | 狀態檔 | 目前是本批寫入的版本 | 核對快照仍是首次載入的版本後（A25），依 §6.3 取代；原本沒有狀態檔時刪除 |
 
 使用快照之前，先核對副本的 SHA-256 仍與擷取時相同；不同時不使用它（A16）。核對不符或無法確認的項目保留現況，記下路徑與原因，繼續處理下一項（04 §3.3）。回報說明是否全部已回復，否則逐項列出未能回復的路徑與原因（FR-APL-003、FR-APL-004）。
@@ -2806,6 +2821,7 @@ Windows 的開發人員模式以登錄值 `AllowDevelopmentWithoutDevLicense` �
 | ASM-01 | Linux 與 macOS 上，同一目錄內的 `rename` 以一次操作取代目標；程序在任何時間點被終止，目標都是完整的舊檔或新檔 | POSIX `rename`：取代期間名稱為 new 的目錄項目持續可見，且指向原本的 new 或 old | 只涵蓋程序終止，不涵蓋斷電與系統當機。macOS 的 `fsync` 不要求磁碟清空快取（須用 `F_FULLFSYNC`），REL-001、REL-002 也只要求程序終止的情境 | 通過。P2 在 Linux、macOS 各終止 100 次，輸出 1 MiB 與狀態檔 4 KiB 都沒有損毀或消失 |
 | ASM-02 | Windows 上，`MoveFileExW(MOVEFILE_REPLACE_EXISTING \| MOVEFILE_WRITE_THROUGH)` 以一次操作取代目標 | `MoveFileExW` 文件說明會取代既有檔案，`MOVEFILE_WRITE_THROUGH` 等到移動寫入磁碟才返回；文件沒有說明是否為原子操作 | 依 pilot 在本機 NTFS 的結果。取代後的檔案使用暫存檔的安全描述元，也就是目錄繼承的 ACL，不保留原檔的 ACL。`ReplaceFileW` 會保留原檔屬性，但程序被終止後目標可能消失，不採用 | 有條件。兩個 Windows job 各終止 100 次，沒有損毀或消失。同一 run 中，`ReplaceFileW` 在兩個 job 共有 7 次目標消失 |
 | ASM-03 | Linux 與 macOS 上，以 `O_CREAT \| O_EXCL` 和模式 `0600` 建立的暫存檔，建立當下就不允許其他帳號存取 | POSIX `open`：新檔的權限位元取自 mode 參數，再由 umask 移除位元 | umask 只會移除權限，不會增加，所以權限不會比 `0600` 寬。Windows 的暫存檔沿用目錄繼承的 ACL，保護方式在 §6 定義，以 06 的 A13 驗證 | 通過。P2 在 Linux、macOS 留下的暫存檔與替換後的目標都是 `0600` |
+| ASM-24 | Windows 10 1709 以上的 NTFS 磁碟區，以暫存檔的 handle 設定 `FileRenameInfoEx`、`RootDirectory` 為持有的父目錄 handle 時，改名相對於該目錄進行；加上 `FILE_RENAME_FLAG_REPLACE_IF_EXISTS \| FILE_RENAME_FLAG_POSIX_SEMANTICS` 時，即使目標仍被以 `FILE_SHARE_DELETE` 開啟，也以一次操作取代目標；不加 `REPLACE_IF_EXISTS` 時，目標已存在就失敗 | `FILE_RENAME_INFORMATION` 文件：`RootDirectory` 指定相對的目錄；`FILE_RENAME_FLAG_POSIX_SEMANTICS` 讓已開啟的目標也能被取代 | 只用於 §6.3 的建立與取代。FAT32、exFAT 等不支援的磁碟區，以及較舊的 Windows，回傳錯誤後退回 `MoveFileExW`（ASM-02、ASM-16）；退回時恢復關閉 handle 到取代之間的空窗。三平台的退回組合：Linux 為 `renameat2` → `renameat`，macOS 為 `renameatx_np` → `renameat`（ASM-17），Windows 為 `FileRenameInfoEx` → `MoveFileExW` | 待驗證。補進 pilot P2：NTFS 上建立與取代各終止 100 次，以及持有 `FILE_SHARE_DELETE` 的 handle 時取代成功；exFAT 上確認回傳錯誤並退回 |
 
 ### 7.3 不跟隨連結與操作綁定
 
@@ -3180,13 +3196,14 @@ error[preflight.collision]: outputs "nvim" and "nvim-work" have the same target 
 | `config.`、`profile.`、`layout.` | 讀取與編輯設定檔、Profile 規則的 `id`、三個目錄的位置 | §4.3、§4.7 |
 | `values.` | 覆寫層級的解析 | §4.4 |
 | `template.` | 範本與原樣複製來源 | §4.5 |
-| `preflight.` | 預檢 | §4.6 |
+| `preflight.`、`target.` | 預檢；`target.` 是目標路徑本身的問題 | §4.6 |
 | `plan.`、`apply.`、`choices.` | 規劃、處理方式、模式檢查與批次的清理 | §4.12、§4.13、§4.15 |
 | `exec.`、`recovery.` | 執行與回復 | §4.13、§4.14 |
 | `manage.` | 納入、修改屬性、停止管理 | §4.8 |
 | `query.` | 查詢 | §4.9 |
 | `init.` | 初始化 | §4.16 |
 | `lock.` | 鎖定 | §4.10 |
+| `host.` | 啟動時的主機資訊 | §6.1 |
 
 **執行錯誤與回復**：`Executor` 不以診斷回報執行錯誤（§4.15），由執行檔把 `ApplyReport` 轉成診斷：
 
@@ -3199,6 +3216,9 @@ error[preflight.collision]: outputs "nvim" and "nvim-work" have the same target 
 | --- | --- | --- |
 | `lock.busy` | 鎖定檔的路徑；已重試 500 ms | 等另一個 rosamta 程序結束後重試 |
 | `lock.failed` | 狀態目錄或鎖定檔的路徑、作業系統的錯誤 | — |
+| `host.home-invalid` | home 的值與原因：不存在、不是目錄、是根目錄、擁有者不是目前的使用者，或其他帳號可以寫入 | 以 `HOME`（Windows 為 `USERPROFILE`）指向屬於自己、權限不開放給其他帳號的目錄 |
+| `target.ancestor-not-dir` | 輸出名稱、目標路徑，以及不是目錄的那一層的路徑與類型 | 移走或改名那一層的檔案，或把 `target` 改到其他位置 |
+| `recovery.dir-not-empty` | 本批建立的目錄與其中其他程式放入的項目 | 確認那些項目後自行處理該目錄 |
 | `lock.apply-in-progress` | 鎖定檔的路徑；說明另一個 rosamta 程序正在寫入，`txn/` 中的批次目錄可能屬於它 | 等該程序結束後再執行 |
 | `plan.inspect-failed` | 目標路徑、作業系統的錯誤 | — |
 | `plan.budget-exceeded` | 累計的位元組數、上限與最大的幾個輸出 | 停用不需要的大型輸出，或改用 `status` 不保留目前內容 |
@@ -3269,7 +3289,7 @@ error[preflight.collision]: outputs "nvim" and "nvim-work" have the same target 
 | `ItemStatus` | `done`、`retained`、`failed`、`reverted`、`not-reverted`、`not-run` |
 | `ApplyOutcome` | `completed`、`partial`、`all-retained`、`preflight-failed`、`strict-blocked`、`rolled-back`、`rollback-failed` |
 | `StateRecovery` | `untouched`、`restored`、`not-restored` |
-| `RecoveryFailureKind` | 代碼 `recovery.changed`、`recovery.snapshot-mismatch`、`recovery.occupied`、`recovery.failed` |
+| `RecoveryFailureKind` | 代碼 `recovery.changed`、`recovery.snapshot-mismatch`、`recovery.occupied`、`recovery.dir-not-empty`、`recovery.failed` |
 | `ChangeKind` | `created`、`modified`、`removed` |
 | `ListingKind` | `user`、`builtin`、`builtin-overridden`、`builtin-removed` |
 | `Layer` | `builtin-default`、`user-module`、`profile`、`local` |
@@ -3460,6 +3480,7 @@ core 另外啟用 `clippy::unwrap_used` 與 `clippy::expect_used`（§11.1）。
 | D11 | `Layout`、`Resolved` 的欄位公開，其他 module 能以 struct literal 建立未檢查的值；欄位查詢以陣列索引表示 Profile 條件，插入條件後索引全變；`ApplyPlan::state()` 把內部的 `LoadedState` 交給 CLI；三值的 `ApplyOutcome` 混合了不同的失敗，exit code 的對應寫在執行檔；指定處理方式的路徑打錯時只有警告 | 封裝、Demeter、conceptual integrity | 欄位改為私有；Profile 規則新增可選的 `id` 並檢查重複，`ValueSource::rule` 改為 `RuleId`；移除 `ApplyPlan::state()`，改由 `ApprovedPlan::state_base()`（`pub(crate)`）提供；`ApplyOutcome` 改為七個值並由 core 提供 `exit_code()`；分開 `choices.unknown-target`（錯誤）與 `choices.no-conflict`（警告）（§4.3、§4.4、§4.12、§4.14、§5.7、§9.6、§9.7；SDS W-5） |
 | D12 | 遠端位址以字串原樣交給 git：`https://<權杖>@host` 會把權杖寫進 `.git/config` 與診斷，以 `-` 開頭的 SSH 使用者名稱會被當成選項；git 子程序繼承全部環境變數，`GIT_DIR`、`GIT_SSH_COMMAND` 可改變它的行為；clone 時會執行遠端 `.gitattributes` 指定的 filter 程式 | 封裝、最小權限 | 新增 `ports` 的 `RepoUrl`，`GitClient` 只接收它；git 子程序先清除環境變數，再依平台的大小寫規則放回白名單；clone 改為 `--no-checkout`、寫入 `info/attributes`、`checkout` 三步（§4.16、§6.3；SDS W-6） |
 | D13 | 渲染、讀檔與差異都沒有上限：沒有結束條件的範本會讓預覽停不下來，數百個大檔的期望內容與目前內容同時留在記憶體中，兩個差異很大的大檔讓 diff 計算超過 USE-001 的時間 | 資源界限 | 範本啟用 fuel、遞迴深度與 16 MiB 的 `LimitedWriter`；`read_file` 與 `Content::Keep` 要求上限；`Planner::plan` 逐項累計 256 MiB 的 `PlanBudget`；diff 每個檔案 2 秒逾時，JSON 以 `diff_skipped` 表示（§2.3、§4.5、§4.6、§4.10、§4.12、§9.4；SDS W-7） |
+| D14 | home 只檢查是存在的絕對路徑，`HOME=/tmp` 時其他帳號能在其中預先放入連結；目標的上層是未受管理的檔案時，到執行 `CreateDir` 才失敗，前面的項目都要回復；回復本批建立的目錄時，若其他程式放入了檔案，目錄被保留卻不列為未能回復；新建上層目錄的權限沒有說明；Windows 的取代在關閉核對的 handle 後才改名 | 最小權限、fail-fast、資訊完整 | home 須屬於目前的使用者，不能是 world-writable 或根目錄（`host.home-invalid`）；預檢新增 `target.ancestor-not-dir`；回復新增 `RecoveryFailureKind::DirNotEmpty`；目錄權限列為已知限制；Windows 改用 `FileRenameInfoEx`，退回 `MoveFileExW`（§4.6、§4.12、§6.1、§6.3、§6.6、§7.2；SDS W-8） |
 
 接受、不修改的問題：
 
@@ -3543,7 +3564,7 @@ FR-DRF-012 與 B-6 清除的是「已經沒有輸出管理的舊目標」。同�
 
 - ASM-06：Linux 與 macOS 上，持有目錄 fd 不能阻止其他程序搬移該目錄。外部程序在最後一次檢查後把原目錄整個搬到 home 外時，本批的寫入會短暫出現在搬出去的目錄中，§6.3 的步驟 4 發現後經由同一個 fd 復原。寫入不會落在替代的目錄或連結指向的位置。Windows 由 ASM-08 擋下搬移，沒有這個情況。
 - 初始化的 git clone（ASM-22）：Linux 與 macOS 上，最後一次核對後暫存目錄或上層被搬到 home 外，或 clone 進行中路徑上的目錄被換成連結時，git 寫入的檔案可能在 home 外。clone 後核對時路徑仍是改變後的狀態，才會發現，回報失敗，不刪除可能在 home 外的檔案（§4.16、§6.3）；路徑在核對之前被還原時發現不了，home 外可能留下 git 寫入的檔案。clone 開始前的連結替換不受影響（pilot P7）。Windows 依 ASM-08 持有每一層，沒有這個情況。
-- §6.3 的「剩下的空窗」：Windows 的取代，以及 Linux、macOS 不支援交換式改名的檔案系統，在最後一次核對與實際取代之間有一次系統呼叫的空窗，空窗內的替換或修改會被取代掉。這不改變寫入位置。
+- §6.3 的「剩下的空窗」：Windows 不支援 `FileRenameInfoEx` 的磁碟區，以及 Linux、macOS 不支援交換式改名的檔案系統，在最後一次核對與實際取代之間有一次系統呼叫的空窗，空窗內的替換或修改會被取代掉。這不改變寫入位置。
 
 DC-002 的驗收（記錄初始化並套用時建立與修改的所有檔案）沒有外部程序介入，仍可通過。前兩處是 DC-002 在其他程式搬移或替換目錄時的行為，SRS 3.5 節的適用範圍與上述一致；06 依該節與 §8.5 的 A7、A10 設計測試情境。
 
@@ -3553,6 +3574,7 @@ DC-002 的驗收（記錄初始化並套用時建立與修改的所有檔案）�
 
 **其他**：
 
+- 新建上層目錄的權限：§6.3 建立不存在的上層目錄時，Linux 與 macOS 為 `0777` 去掉 umask，Windows 繼承上層的 DACL，第一版不能宣告目錄的權限。`~/.ssh/config` 這類輸出的檔案權限仍依 `permissions`（FR-MAN-015），但 `~/.ssh` 不存在時，建立出來的目錄不是私有的。SRS 沒有規定目錄的權限，這是已知的限制，使用者須先自行建立私有的上層目錄；之後的版本可以加入目錄權限的宣告，不影響既有的 manifest。
 - IF-001：編輯來源（FR-MAN-027）延後，沒有對應的子指令（§9.1）。IF-001 的驗收只涵蓋「第一版提供的每項操作」，03 §11 也說明只有交付範圍內的功能才需要子指令，所以這不是落差。
 - SRS A.3：§1.2 延後的 10 條 `conditional` 與 2 條 `optional` 需求，依 A.3 的規定記錄在 A.3 與修訂紀錄（SRS 1.2 版）。
 - IF-009、REL-001、REL-002 與 B-2：SRS 1.6 版寫明 IF-009 不限制預覽差異中原樣列出的檔案內容（§9.4），3.6.1 節只保證程序被強制終止時的完整性（ASM-01），B-2 的回復例子改為檔案寫入失敗；範本在執行前的規劃階段產生，錯誤由預檢攔下（§4.15）。
@@ -3765,6 +3787,7 @@ DC-002 的驗收（記錄初始化並套用時建立與修改的所有檔案）�
 | ASM-21 | A18：無寫入端的 FIFO | 裝置檔（§7.7） |
 | ASM-22 | A7：clone 前替換暫存目錄的上層（§8.5） | clone 進行中替換路徑上的目錄；HTTPS 與 SSH 的遠端（§7.8） |
 | ASM-23 | A7：撤回來源目錄前改動其中的檔案（§8.5） | 改寫內容、大小不變並還原修改時間，Linux 與 macOS 上撤回仍保留該檔案 |
+| ASM-24 | A6：輸出替換期間強制終止程序；A18 最後一個情境、A19：Windows 取代時持有目標 | exFAT 等不支援的磁碟區，退回 `MoveFileExW` 的路徑（§6.3、§7.2） |
 
 ### 13.3 交給 06 的事項
 
