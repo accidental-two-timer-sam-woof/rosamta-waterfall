@@ -1294,6 +1294,9 @@ pub trait FsMutate: FsObserve + FsIdentity {
     fn prepare<'a>(&'a self, proof: &BindProof<'_>, op: FsOp<'a>) -> Result<Box<dyn Prepared + 'a>, FsError>;
     /// 與 at 同一目錄的暫存檔名稱：.<名稱>.rosamta-tmp.<程序編號>.<序號>（§5.1）。
     fn raw_temp_name(&self, proof: &BindProof<'_>, at: &HomePath) -> HomePath;
+    /// 依 dir_id 核對父目錄，驗證 name 符合暫存檔格式且為一般檔案（不跟隨連結）後直接刪除；
+    /// 目標已不存在時視為成功（冪等）。供 TempJournal::finish 與 clean_stale 清理使用。
+    fn remove_temp(&self, proof: &BindProof<'_>, parent: &HomePath, dir_id: &PersistentId, name: &str) -> Result<(), FsError>;
 }
 
 pub trait Prepared { fn execute(self: Box<Self>) -> Result<Box<dyn Executed>, FsError>; }
@@ -1368,7 +1371,7 @@ pub struct SecurityInfo { /* Linux 與 macOS 的權限位元，或 Windows 的 D
 
 `expect` 的父目錄可以是本批建立的目錄：`CreateDir` 的 `OpOutcome::result` 帶有新目錄的身分，`Observation::under(&created, name)` 以它推導子項目的預期觀測。這就是 §6.3 步驟 1「本批建立的目錄，以建立時記下的身分核對」。
 
-**前置條件**：`HomePath` 已依 §6.1 正規化。`temp` 是 `StagedTemp`，只能由 `TempJournal::stage` 取得，所以名稱已先寫入 journal（§4.13、§6.5）。`raw_temp_name` 只有 `TempJournal` 呼叫（§11.3）。
+**前置條件**：`HomePath` 已依 §6.1 正規化。`temp` 是 `StagedTemp`，只能由 `TempJournal::stage` 取得，所以名稱已先寫入 journal（§4.13、§6.5）。`raw_temp_name` 只有 `TempJournal` 呼叫；`remove_temp` 只有 `TempJournal::finish` 與 `RecoveryManager::clean_stale` 呼叫（§11.3）。`remove_temp` 不接收 `StagedTemp`：它清理的是已登記過的名稱，不建立新的暫存檔，也不寫入 journal。
 
 **後置條件**：
 
@@ -1380,6 +1383,14 @@ pub struct SecurityInfo { /* Linux 與 macOS 的權限位元，或 Windows 的 D
 - `RemoveTree` 由深到淺刪除，每個項目刪除前經由持有的上層 handle 核對類型與身分仍是 `listing` 中的。不符或清單以外的項目不刪除，它的上層目錄因此不是空的，也保留下來，相對路徑列在 `kept`。
 - `written` 由實作在寫入暫存檔時計算，是實際寫入檔案的位元組；core 以它核對期望的版本（§4.14）。
 - 錯誤不會被當成「不存在」：只有作業系統回報不存在（`ENOENT`、`ERROR_FILE_NOT_FOUND` 等）才是 `Missing`（03 C4）。
+- `remove_temp` 只做一步，不經過 `prepare`、`execute`、`confirm`，也不使用 `StagedTemp`：
+  1. 依 §6.1 從 home 不跟隨連結走訪到 `parent`，持有它的 handle P，核對 P 的身分等於 `dir_id`；不符時回傳 `Stale(Parent)`。
+  2. 再檢查一次 `name` 符合 `^\.[^/]+\.rosamta-tmp\.[0-9]+(\.[0-9]+)?$`，不符時回傳 `NotTempName`，不刪除。
+  3. 不跟隨連結取得 `name` 的類型：Linux 與 macOS 用 `fstatat(P, name, AT_SYMLINK_NOFOLLOW)`；Windows 以 `DELETE` 權限、`FILE_FLAG_OPEN_REPARSE_POINT` 開啟，共用模式只有 `FILE_SHARE_READ`，不跟隨 reparse point。類型必須是一般檔案（`EntryKind::Regular`）；目錄、連結或其他類型回傳 `NotRegular`，不刪除。
+  4. 刪除：Linux 與 macOS 用 `unlinkat(P, name, 0)`；Windows 經由第 3 步的 handle 設定 `FileDispositionInfo`。`unlinkat` 不跟隨連結，也不刪除目錄，所以第 3、4 步之間名稱被換成連結時，最多刪除這個連結本身，不會刪除它指向的檔案。
+  5. 第 3 或第 4 步回報不存在（`ENOENT`、`ERROR_FILE_NOT_FOUND`）時視為成功，同一個名稱可以重複清理。
+
+  呼叫端遇到錯誤時略過這個檔案，以警告 `apply.cleanup` 回報（§4.13）。
 
 ```rust
 pub struct FsError {
@@ -1401,6 +1412,7 @@ pub enum FsErrorKind {
     CrossDevice,            // hard link 無法跨檔案系統
     Unsupported,            // 例如檔案系統不支援交換時，連 renameat 也失敗
     TooLarge { limit: u64, size: u64 }, // 讀取的檔案超過呼叫端指定的上限
+    NotTempName,            // remove_temp 的名稱不符合暫存檔的格式
     Io,
 }
 
@@ -1461,6 +1473,7 @@ impl<'a> BoundFs<'a> {
     pub fn append_line(&self, file: &HomePath, line: &str) -> Result<(), FsError>;
     pub fn prepare<'b>(&'b self, op: FsOp<'b>) -> Result<Box<dyn Prepared + 'b>, FsError>;
     pub fn raw_temp_name(&self, at: &HomePath) -> HomePath;
+    pub fn remove_temp(&self, parent: &HomePath, dir_id: &PersistentId, name: &str) -> Result<(), FsError>;
 }
 ```
 
@@ -1720,7 +1733,7 @@ impl<'a> TempJournal<'a> {
     pub fn open(bound: &'a BoundFs<'a>, state_dir: &HomePath, op_id: &str) -> Result<Self, FsError>;
     /// 以 raw_temp_name 取得 target 旁的暫存檔名稱，附加一行到 journal 並 fsync，之後才回傳。
     pub fn stage(&mut self, target: &HomePath) -> Result<StagedTemp, FsError>;
-    /// 刪除仍存在的已登記暫存檔，再刪除 txn/<op_id>/。失敗只回報警告 apply.cleanup。
+    /// 以 BoundFs::remove_temp 刪除仍存在的已登記暫存檔，再刪除 txn/<op_id>/。失敗只回報警告 apply.cleanup。
     pub fn finish(self, diags: &mut Diagnostics);
 }
 ```
@@ -1807,7 +1820,8 @@ pub enum RecoveryFailureKind {
 - `clean_stale` 與 `report_stale` 以 `Layout::state_dir`、`Layout::config_dir` 與 `Layout::txn_root` 找出位置，不需要來源目錄，所以初始化在決定來源目錄之前也能呼叫。
 - `clean_stale` 依 `txn/` 中每個殘留目錄的 journal 清理（§6.5），以警告 `apply.stale-batch` 說明該批次或管理、初始化的操作沒有正常結束。管理與初始化寫入來源目錄與設定目錄時也經由 `TempJournal` 登記，所以這些操作中止後，留在來源目錄中的暫存檔也依 journal 刪除，不會出現在使用者的 `git status` 中；清理不依賴 `Layout` 的來源目錄，只依 journal 中的 `parent` 與 `dir_id`。不以名稱掃描目錄，沒有登記的檔案一律不刪除。
 - journal 的最後一行不完整或 CRC32 不符時，視為程序中止時寫到一半，略過這一行；該暫存檔在登記寫完之前還沒建立。其他行的 CRC32 不符或無法解析時，這個 journal 不可信，不刪除它列出的任何檔案，保留整個目錄，回報警告 `recovery.journal-corrupt`。
-- 每個暫存檔刪除前，依 §6.3 從 home 走訪到 `parent`，路徑中沒有連結、目錄的身分等於 `dir_id`、名稱符合上述格式，才以 `DeleteFile` 刪除。
+- `TempJournal::finish` 與 `clean_stale` 都以 `BoundFs::remove_temp` 刪除每個暫存檔（§4.10）：從 home 走訪到 `parent`，路徑中沒有連結、目錄的身分等於 `dir_id`、名稱符合上述格式、類型是一般檔案，才刪除；已不存在時視為成功。不使用 `FsOp::DeleteFile`：`DeleteFile` 要求 `StagedTemp`，也要求目標有預期的 SHA-256，清理時用它就要再向 `TempJournal` 登記新的暫存檔，形成循環。`remove_temp` 不經由 `StagedTemp`、不建立新的 journal，一步就結束。遇到目錄、連結或其他類型時不刪除，略過並回報 `apply.cleanup`。
+- 已知的邊界：`stage` 先寫入 journal 並 `fsync`，之後才建立暫存檔（先記意圖），所以登記時暫存檔還不存在，無法記下它的 `FileId`。改成建立後再補寫 `FileId` 也沒有幫助：建立後到補寫前中止，同樣有一段無法確認的空窗。程序恰好在登記後、建立前中止，而其他程式在同一個 `dir_id` 的目錄中建立了同名的 `.rosamta-tmp.<程序編號>.<序號>` 一般檔案時，下次 `clean_stale` 會刪除它。`.rosamta-tmp.` 是 rosamta 保留的命名空間（§5.2），`remove_temp` 也同時限制目錄的身分、嚴格的名稱格式，以及只刪除一般檔案、不刪除目錄與連結，所以這列為已知並接受的取捨。
 
 **錯誤**：`begin`、`temp_name`、`capture` 回傳 `FsError`，觀測失效為 `FsErrorKind::Stale`，由 `Executor` 加上項目轉成 `ExecError`（§4.14）。`ExecError` 定義在 `exec`，而 `exec` 依賴 `recovery`，`recovery` 因此不使用它。`RecoveryFailureKind` 的每個值有固定的字串：`recovery.changed`（回復前的核對不符）、`recovery.snapshot-mismatch`、`recovery.occupied`（位置已被占用，A22）、`recovery.dir-not-empty`、`recovery.failed`（附作業系統的錯誤）。警告：`apply.cleanup`、`apply.stale-batch`、`lock.apply-in-progress`、`recovery.journal-corrupt`。
 
@@ -2708,8 +2722,8 @@ Windows 的目錄 handle 擋下了改名（ASM-08），步驟 4 是多一層保�
 **殘留檔案的清理**（§5.1 的暫存檔與 `txn/`）：
 
 - 每個暫存檔，包括 §6.3 交換或移開後指向舊檔的名稱，在建立前先由 `TempJournal::stage` 登記到 `txn/<op_id>/journal` 並 `fsync`（§4.13）。每行含父目錄的相對路徑與身分 `dir_id`、暫存檔名稱與 CRC32。套用以批次編號為 `op_id`；管理與初始化以子指令名稱，它們寫入來源目錄與設定目錄的暫存檔也登記在這裡。
-- 操作成功或回復結束後，依 journal 刪除仍存在的暫存檔，再刪除整個 `txn/<op_id>/`。刪除經過 §6.3 的走訪，父目錄的身分須等於 `dir_id`，名稱須符合 §4.13 的格式，不跟隨連結。§6.3 中移不回原位而保留下來的外部檔案不刪除，回報它的位置。
-- 程序中止後，下一個取得鎖定（§6.7）的指令在規劃之前，依 journal 清理每一個殘留的目錄，包括管理與初始化留在來源目錄中的暫存檔。最後一行寫到一半時略過；其他行損毀時不刪除任何檔案，回報 `recovery.journal-corrupt`（§4.13）。並在標準錯誤說明該批次或操作沒有正常結束。中止的批次可能已改動部分輸出，但每個輸出都是完整的舊版或新版（REL-001），狀態檔也是（REL-002）。已寫入、狀態卻未提交的輸出，下次規劃時內容符合期望，依 §5.11 只更新紀錄或直接納管；已刪除而未提交的，依「舊檔不存在」只移除紀錄。所以不需要另外的復原步驟。
+- 操作成功或回復結束後，依 journal 刪除仍存在的暫存檔，再刪除整個 `txn/<op_id>/`。刪除使用 `BoundFs::remove_temp`（§4.10），不經由 `StagedTemp`，也不建立新的 journal，所以清理不會再產生需要清理的暫存檔。它經過 §6.1 的走訪，父目錄的身分須等於 `dir_id`，名稱須符合 §4.13 的格式，不跟隨連結，只刪除一般檔案；已不存在時視為成功。§6.3 中移不回原位而保留下來的外部檔案不刪除，回報它的位置。
+- 程序中止後，下一個取得鎖定（§6.7）的指令在規劃之前，依 journal 以 `remove_temp` 清理每一個殘留的目錄，包括管理與初始化留在來源目錄中的暫存檔。最後一行寫到一半時略過；其他行損毀時不刪除任何檔案，回報 `recovery.journal-corrupt`（§4.13）。journal 先登記、後建檔，所以登記時無法記下暫存檔的 `FileId`：程序在登記後、建檔前中止，而其他程式恰好在同一個目錄建立同名的一般檔案時，這個檔案會被刪除。這是 §4.13 列出的已知取捨。並在標準錯誤說明該批次或操作沒有正常結束。中止的批次可能已改動部分輸出，但每個輸出都是完整的舊版或新版（REL-001），狀態檔也是（REL-002）。已寫入、狀態卻未提交的輸出，下次規劃時內容符合期望，依 §5.11 只更新紀錄或直接納管；已刪除而未提交的，依「舊檔不存在」只移除紀錄。所以不需要另外的復原步驟。
 - 初始化取得遠端來源時使用的暫存目錄（§6.3）不在自動清理的範圍：它可能是 §4.16 回報 `init.stale` 或 `init.rollback-kept` 時刻意保留的目錄。下次初始化發現它時回報 `init.staging-exists`，由使用者確認後刪除。
 - 預覽與查詢不取得鎖定，也不寫入，所以不清理；發現殘留的批次目錄時，只在標準錯誤提示。
 - 清理失敗只在標準錯誤警告，不改變已提交的結果與 exit code（04 §3.3）。
@@ -3459,7 +3473,7 @@ core 另外啟用 `clippy::unwrap_used` 與 `clippy::expect_used`（§11.1）。
 - module 之間的引用一律寫成 `crate::<module>`，`super::` 只用在同一個 module 內。測試收集每個 module 引用的 `crate::<module>`，與 §3.2 的「可依賴」比對；出現 `super::super` 也視為失敗。
 - 唯讀的 module（`config`、`template`、`plan`、`preflight`、`query`）不得引用 `ports::FsMutate` 與 `ports::FsLockAcquire`（§3.2）。`FsLockAcquire::lock_exclusive` 只在 `ports` 的 `WriteLock::acquire` 呼叫。
 - workspace 的測試（`only_platform_and_testkit_impl_lock_acquire`）掃描各 crate 的 `impl … for`，只有 platform 與 testkit 能實作 `FsLockAcquire` 與 `FsIdentity`（§4.10）。
-- `pub(crate)` 無法限制成只有某個 module 能呼叫，所以測試另外確認四個建構函式的呼叫位置：`TemplateValues` 只在 `preflight`、`DesiredContent` 只在 `plan`、`ApprovedPlan` 只在 `apply`、`StagedTemp` 只在 `journal`。`FsMutate::raw_temp_name` 也只在 `journal` 呼叫。`#[cfg(test)]` 的單元測試檔不在此限，§5.11 的判定等單元測試要直接建立這些值（§8.1）。依 §4 的介面，這四個型別都只有上述的建立者（§4.5、§4.12、§4.14、§4.15）。
+- `pub(crate)` 無法限制成只有某個 module 能呼叫，所以測試另外確認四個建構函式的呼叫位置：`TemplateValues` 只在 `preflight`、`DesiredContent` 只在 `plan`、`ApprovedPlan` 只在 `apply`、`StagedTemp` 只在 `journal`。`FsMutate::raw_temp_name` 也只在 `journal` 呼叫，`remove_temp` 只在 `journal` 與 `recovery` 呼叫。`#[cfg(test)]` 的單元測試檔不在此限，§5.11 的判定等單元測試要直接建立這些值（§8.1）。依 §4 的介面，這四個型別都只有上述的建立者（§4.5、§4.12、§4.14、§4.15）。
 
 ### 11.4 發現的問題與處理
 

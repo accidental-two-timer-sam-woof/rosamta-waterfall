@@ -485,7 +485,7 @@ classDiagram
 
 ## 7. 詳細類別圖 D5：檔案系統與狀態
 
-對應 §4.10、§4.11。檔案系統依使用者分成四個 trait。`StagedTemp` 只由 `TempJournal::stage` 建立（D6），名稱已登記在 journal。`FsMutate` 的每個寫入方法都要求 `BindProof`，它只能由 `WriteLock::bind` 建立；`WriteLock` 只由 core 的 `acquire` 建立，`acquire` 呼叫 `FsLockAcquire::lock_exclusive` 準備狀態目錄並取得鎖定，被共享鎖定擋住時最多重試 500 ms。`FsLockProbe` 探測到 `Free` 時帶回 `SharedGuard`，持有到掃描 `txn/` 結束（§6.7）。`bind` 核對實作的 `InstanceToken` 與取得鎖定時的相同。綁定的操作分成 `prepare`、`execute`、`confirm` 三次呼叫，同步點落在呼叫之間（E1）。
+對應 §4.10、§4.11。檔案系統依使用者分成四個 trait。`StagedTemp` 只由 `TempJournal::stage` 建立（D6），名稱已登記在 journal。`FsMutate` 的每個寫入方法都要求 `BindProof`，它只能由 `WriteLock::bind` 建立；清理暫存檔的 `remove_temp` 不接收 `StagedTemp`，核對父目錄身分、名稱格式與一般檔案後直接刪除；`WriteLock` 只由 core 的 `acquire` 建立，`acquire` 呼叫 `FsLockAcquire::lock_exclusive` 準備狀態目錄並取得鎖定，被共享鎖定擋住時最多重試 500 ms。`FsLockProbe` 探測到 `Free` 時帶回 `SharedGuard`，持有到掃描 `txn/` 結束（§6.7）。`bind` 核對實作的 `InstanceToken` 與取得鎖定時的相同。綁定的操作分成 `prepare`、`execute`、`confirm` 三次呼叫，同步點落在呼叫之間（E1）。
 
 ```mermaid
 classDiagram
@@ -528,6 +528,7 @@ classDiagram
         +append_line(proof, file, line) Result
         +prepare(proof, op) Result~Prepared~
         +raw_temp_name(proof, at) HomePath
+        +remove_temp(proof, parent, dir_id, name) Result
     }
     class InstanceToken {
         -id NonZeroU64
@@ -553,6 +554,7 @@ classDiagram
         +hold_dir(expect) Result~HeldDir~
         +append_line(file, line) Result
         +raw_temp_name(at) HomePath
+        +remove_temp(parent, dir_id, name) Result
     }
     class Prepared {
         <<interface>>
@@ -696,7 +698,7 @@ classDiagram
 
 ## 8. 詳細類別圖 D6：規劃、執行與回復
 
-對應 §4.12–§4.15，細化 03 的 C3 與 C4 的套用部分。`DesiredContent` 只由 `Planner` 建立，`ApprovedPlan` 只由 `ApplyService` 在預檢與模式檢查通過後建立；`Executor` 只接收 `ApprovedPlan`，只寫入 `DesiredContent` 的位元組。`Planner` 只持有 `FsObserve`；`Executor` 以 `WriteLock::bind` 取得 `BoundFs`，交給 `RecoveryManager` 與 `StateStore`。`RecoveryManager::temp_name` 委派給它持有的 `TempJournal`，`StagedTemp` 只由 `TempJournal` 發行。`ApplyPlan` 不公開規劃時的 `LoadedState`，`Executor` 經由 `ApprovedPlan::state_base`（`pub(crate)`，圖中以 `~` 表示）取得。`ApplyOutcome` 的七個值與 exit code 的對應都在 core（§9.7）。`Planner::plan` 逐項累計 `PlanBudget`，超過時停止渲染與讀取。回復本批建立的目錄時，其中有其他程式放入的項目就保留，記為 `RecoveryFailureKind::DirNotEmpty`。
+對應 §4.12–§4.15，細化 03 的 C3 與 C4 的套用部分。`DesiredContent` 只由 `Planner` 建立，`ApprovedPlan` 只由 `ApplyService` 在預檢與模式檢查通過後建立；`Executor` 只接收 `ApprovedPlan`，只寫入 `DesiredContent` 的位元組。`Planner` 只持有 `FsObserve`；`Executor` 以 `WriteLock::bind` 取得 `BoundFs`，交給 `RecoveryManager` 與 `StateStore`。`RecoveryManager::temp_name` 委派給它持有的 `TempJournal`，`StagedTemp` 只由 `TempJournal` 發行。`TempJournal::finish` 與 `RecoveryManager::clean_stale` 以 `BoundFs::remove_temp` 刪除暫存檔，不經由 `StagedTemp`，也不建立新的 journal，清理不會形成循環。`ApplyPlan` 不公開規劃時的 `LoadedState`，`Executor` 經由 `ApprovedPlan::state_base`（`pub(crate)`，圖中以 `~` 表示）取得。`ApplyOutcome` 的七個值與 exit code 的對應都在 core（§9.7）。`Planner::plan` 逐項累計 `PlanBudget`，超過時停止渲染與讀取。回復本批建立的目錄時，其中有其他程式放入的項目就保留，記為 `RecoveryFailureKind::DirNotEmpty`。
 
 ```mermaid
 classDiagram
@@ -872,12 +874,12 @@ classDiagram
     Executor ..> StateStore : 提交
     Executor ..> BoundFs : bind 後寫入
     Executor ..> ApplyReport : 產生
-    RecoveryManager ..> BoundFs
+    RecoveryManager ..> BoundFs : clean_stale 以 remove_temp 刪除
     RecoveryManager ..> FsLockProbe : report_stale
     RecoveryManager ..> RecoveryReport : 產生
     RecoveryManager *-- TempJournal : 本批的 journal
     TempJournal ..> StagedTemp : 唯一的發行者
-    TempJournal ..> BoundFs : raw_temp_name、append_line
+    TempJournal ..> BoundFs : raw_temp_name、append_line、remove_temp
     ApplyReport ..> ApplyOutcome : 計算
     ApplyReport *-- "0..*" ItemResult
     ApplyReport *-- "0..1" RecoveryReport
