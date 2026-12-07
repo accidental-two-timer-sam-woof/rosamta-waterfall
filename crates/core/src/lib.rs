@@ -87,6 +87,28 @@
 //! let lock = WriteLock::acquire(&fs, &state_dir, &mut Diagnostics::new()).unwrap();
 //! let _cloned = lock.clone();
 //! ```
+//!
+//! An executed operation borrows the `WriteLock` until it is confirmed:
+//! `confirm` may still undo the operation, so it cannot run after the lock
+//! is dropped:
+//!
+//! ```compile_fail,E0505
+//! use rosamta_core::diag::Diagnostics;
+//! use rosamta_core::path::HomePath;
+//! use rosamta_core::ports::{Content, FsObserve, FsOp, WriteLock};
+//! use rosamta_testkit::MemFs;
+//! let fs = MemFs::new();
+//! fs.write_file(".config/app.conf", b"x");
+//! let target = HomePath::parse(".config/app.conf").unwrap();
+//! let seen = fs.inspect(&target, Content::Discard).unwrap().observation;
+//! let state_dir = HomePath::parse(".local/state/rosamta").unwrap();
+//! let lock = WriteLock::acquire(&fs, &state_dir, &mut Diagnostics::new()).unwrap();
+//! let bound = lock.bind(&fs).unwrap();
+//! let op = FsOp::SetMode { expect: &seen, mode: 0o600 };
+//! let executed = bound.prepare(op).unwrap().execute().unwrap();
+//! drop(lock);
+//! let _ = executed.confirm();
+//! ```
 #![deny(clippy::expect_used, clippy::unwrap_used)]
 
 // Layer 0

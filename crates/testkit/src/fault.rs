@@ -51,7 +51,7 @@ impl<T: FsObserve> FsObserve for FaultFs<'_, T> {
         &'b self,
         at: &HomePath,
         max_bytes: u64,
-    ) -> Result<Box<dyn Prepared + 'b>, FsError> {
+    ) -> Result<Box<dyn Prepared<'b> + 'b>, FsError> {
         self.inner.prepare_read(at, max_bytes)
     }
 }
@@ -92,9 +92,9 @@ impl<T: FsMutate> FsMutate for FaultFs<'_, T> {
 
     fn prepare<'b>(
         &'b self,
-        proof: &BindProof<'_>,
+        proof: &'b BindProof<'_>,
         op: FsOp<'b>,
-    ) -> Result<Box<dyn Prepared + 'b>, FsError> {
+    ) -> Result<Box<dyn Prepared<'b> + 'b>, FsError> {
         self.inner.prepare(proof, op)
     }
 
@@ -105,7 +105,7 @@ impl<T: FsMutate> FsMutate for FaultFs<'_, T> {
     fn remove_temp(
         &self,
         proof: &BindProof<'_>,
-        parent: &HomePath,
+        parent: Option<&HomePath>,
         dir_id: &PersistentId,
         name: &str,
     ) -> Result<(), FsError> {

@@ -37,6 +37,9 @@ pub trait Fixture {
     /// The bytes of a regular file; `None` when it is missing or not a
     /// regular file.
     fn read(&self, path: &str) -> Option<Vec<u8>>;
+
+    /// The identity of home itself.
+    fn home_id(&self) -> PersistentId;
 }
 
 impl Fixture for MemFs {
@@ -61,6 +64,10 @@ impl Fixture for MemFs {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
         MemFs::read(self, path)
     }
+
+    fn home_id(&self) -> PersistentId {
+        MemFs::home_id(self)
+    }
 }
 
 /// Runs every check.
@@ -73,6 +80,7 @@ pub fn run_all<F: Fixture>(make: impl Fn() -> F) {
     exclusive_and_shared_locks_exclude_each_other(&make);
     bind_rejects_a_lock_from_another_instance(&make);
     remove_temp_checks_dir_name_and_kind(&make);
+    remove_temp_in_the_home_root(&make);
 }
 
 fn path(text: &str) -> HomePath {
@@ -385,35 +393,74 @@ pub fn remove_temp_checks_dir_name_and_kind<F: Fixture>(make: impl Fn() -> F) {
         file: dir_id.file.wrapping_add(1_000_003),
     };
     let err = bound
-        .remove_temp(&dir, &other, &name)
+        .remove_temp(Some(&dir), &other, &name)
         .expect_err("wrong directory identity");
     assert!(is_stale(&err), "{err:?}");
     assert!(fx.read(temp.as_str()).is_some());
 
     fx.put_file("d/plain", b"p");
     let err = bound
-        .remove_temp(&dir, &dir_id, "plain")
+        .remove_temp(Some(&dir), &dir_id, "plain")
         .expect_err("not a temporary name");
     assert_eq!(err.kind, FsErrorKind::NotTempName);
     assert!(fx.read("d/plain").is_some());
 
     fx.put_dir("d/.x.rosamta-tmp.1.2");
     let err = bound
-        .remove_temp(&dir, &dir_id, ".x.rosamta-tmp.1.2")
+        .remove_temp(Some(&dir), &dir_id, ".x.rosamta-tmp.1.2")
         .expect_err("a directory");
     assert_eq!(err.kind, FsErrorKind::NotRegular(EntryKind::Directory));
     fx.put_symlink("d/.y.rosamta-tmp.1", "plain");
     let err = bound
-        .remove_temp(&dir, &dir_id, ".y.rosamta-tmp.1")
+        .remove_temp(Some(&dir), &dir_id, ".y.rosamta-tmp.1")
         .expect_err("a link");
     assert_eq!(err.kind, FsErrorKind::NotRegular(EntryKind::Symlink));
     assert!(fx.read("d/plain").is_some());
 
     bound
-        .remove_temp(&dir, &dir_id, &name)
+        .remove_temp(Some(&dir), &dir_id, &name)
         .unwrap_or_else(|e| panic!("remove_temp: {e}"));
     assert_eq!(fx.read(temp.as_str()), None);
     bound
-        .remove_temp(&dir, &dir_id, &name)
+        .remove_temp(Some(&dir), &dir_id, &name)
         .unwrap_or_else(|e| panic!("remove_temp again: {e}"));
+}
+
+/// A temporary file directly in home (`parent` is `None`) is checked
+/// against the identity of home itself.
+pub fn remove_temp_in_the_home_root<F: Fixture>(make: impl Fn() -> F) {
+    let fx = make();
+    fx.put_file(".gitconfig", b"[user]");
+    let lock = lock(&fx);
+    let bound = lock.bind(fx.fs()).unwrap_or_else(|e| panic!("bind: {e}"));
+    let home_id = fx.home_id();
+    let temp = bound.raw_temp_name(&path(".gitconfig"));
+    assert_eq!(temp.parent(), None, "{temp}");
+    let name = temp.file_name().to_owned();
+    fx.put_file(temp.as_str(), b"t");
+
+    let other = PersistentId {
+        volume: home_id.volume,
+        file: home_id.file.wrapping_add(1_000_003),
+    };
+    let err = bound
+        .remove_temp(None, &other, &name)
+        .expect_err("wrong home identity");
+    assert!(is_stale(&err), "{err:?}");
+    assert!(fx.read(temp.as_str()).is_some());
+
+    let err = bound
+        .remove_temp(None, &home_id, ".gitconfig")
+        .expect_err("not a temporary name");
+    assert_eq!(err.kind, FsErrorKind::NotTempName);
+    assert_eq!(fx.read(".gitconfig").as_deref(), Some(&b"[user]"[..]));
+
+    bound
+        .remove_temp(None, &home_id, &name)
+        .unwrap_or_else(|e| panic!("remove_temp in home: {e}"));
+    assert_eq!(fx.read(temp.as_str()), None);
+    assert_eq!(fx.read(".gitconfig").as_deref(), Some(&b"[user]"[..]));
+    bound
+        .remove_temp(None, &home_id, &name)
+        .unwrap_or_else(|e| panic!("remove_temp in home again: {e}"));
 }

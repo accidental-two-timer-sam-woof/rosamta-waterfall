@@ -166,8 +166,8 @@ struct ReadPrepared {
     max_bytes: u64,
 }
 
-impl Prepared for ReadPrepared {
-    fn execute(self: Box<Self>) -> Result<Box<dyn Executed>, FsError> {
+impl<'a> Prepared<'a> for ReadPrepared {
+    fn execute(self: Box<Self>) -> Result<Box<dyn Executed + 'a>, FsError> {
         let size = self.data.len() as u64;
         if size > self.max_bytes {
             return Err(FsError::new(
@@ -290,7 +290,7 @@ impl FsObserve for RecordingFs {
         &'a self,
         at: &HomePath,
         max_bytes: u64,
-    ) -> Result<Box<dyn Prepared + 'a>, FsError> {
+    ) -> Result<Box<dyn Prepared<'a> + 'a>, FsError> {
         let observation = self.observe(at);
         match observation.kind() {
             Some(EntryKind::Regular) => {}
@@ -372,9 +372,9 @@ impl FsMutate for RecordingFs {
 
     fn prepare<'a>(
         &'a self,
-        _proof: &BindProof<'_>,
+        _proof: &'a BindProof<'_>,
         op: FsOp<'a>,
-    ) -> Result<Box<dyn Prepared + 'a>, FsError> {
+    ) -> Result<Box<dyn Prepared<'a> + 'a>, FsError> {
         let at = match &op {
             FsOp::CreateFile { expect, .. }
             | FsOp::ReplaceFile { expect, .. }
@@ -405,14 +405,16 @@ impl FsMutate for RecordingFs {
     fn remove_temp(
         &self,
         _proof: &BindProof<'_>,
-        parent: &HomePath,
+        parent: Option<&HomePath>,
         _dir_id: &PersistentId,
         name: &str,
     ) -> Result<(), FsError> {
-        self.record(format!("remove_temp({}/{name})", parent.as_str()));
-        self.files
-            .borrow_mut()
-            .remove(&format!("{}/{name}", parent.as_str()));
+        let at = match parent {
+            Some(parent) => format!("{}/{name}", parent.as_str()),
+            None => name.to_owned(),
+        };
+        self.record(format!("remove_temp({at})"));
+        self.files.borrow_mut().remove(&at);
         Ok(())
     }
 }

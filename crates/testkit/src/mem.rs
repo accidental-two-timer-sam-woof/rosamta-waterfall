@@ -576,6 +576,12 @@ impl MemFs {
         Self::lookup(&tree, path).map(file_id)
     }
 
+    /// The identity of home itself, the `dir_id` of a temporary file
+    /// directly in home.
+    pub fn home_id(&self) -> PersistentId {
+        file_id(HOME).persistent()
+    }
+
     /// Simulates another process holding the exclusive lock.
     pub fn set_external_write_lock(&self, held: bool) {
         self.lock.writer.set(held);
@@ -622,8 +628,8 @@ struct Done {
     outcome: OpOutcome,
 }
 
-impl Prepared for Pending<'_> {
-    fn execute(self: Box<Self>) -> Result<Box<dyn Executed>, FsError> {
+impl<'a> Prepared<'a> for Pending<'a> {
+    fn execute(self: Box<Self>) -> Result<Box<dyn Executed + 'a>, FsError> {
         let mut tree = self.tree.borrow_mut();
         let done = match self.op {
             PendingOp::Read { at, max_bytes } => {
@@ -1079,7 +1085,7 @@ impl FsObserve for MemFs {
         &'a self,
         at: &HomePath,
         max_bytes: u64,
-    ) -> Result<Box<dyn Prepared + 'a>, FsError> {
+    ) -> Result<Box<dyn Prepared<'a> + 'a>, FsError> {
         let observation = self.tree.borrow().observe(at)?;
         match observation.kind() {
             Some(EntryKind::Regular) => {}
@@ -1225,9 +1231,9 @@ impl FsMutate for MemFs {
 
     fn prepare<'a>(
         &'a self,
-        _proof: &BindProof<'_>,
+        _proof: &'a BindProof<'_>,
         op: FsOp<'a>,
-    ) -> Result<Box<dyn Prepared + 'a>, FsError> {
+    ) -> Result<Box<dyn Prepared<'a> + 'a>, FsError> {
         {
             let tree = self.tree.borrow();
             match &op {
@@ -1280,34 +1286,36 @@ impl FsMutate for MemFs {
     fn remove_temp(
         &self,
         _proof: &BindProof<'_>,
-        parent: &HomePath,
+        parent: Option<&HomePath>,
         dir_id: &PersistentId,
         name: &str,
     ) -> Result<(), FsError> {
+        let joined = match parent {
+            Some(parent) => parent.join(name),
+            None => HomePath::parse(name),
+        };
+        let at = match joined {
+            Ok(at) if is_temp_name(name) => at,
+            _ => {
+                return Err(fs_err(
+                    FsErrorKind::NotTempName,
+                    &temp_error_at(parent, name),
+                ));
+            }
+        };
         let mut tree = self.tree.borrow_mut();
-        let dir = tree.walk_dir(parent).map_err(|e| match e.kind {
-            FsErrorKind::NotFound => stale(
-                StaleWhat::Parent {
-                    depth: parent.depth(),
-                },
-                parent,
-            ),
-            _ => e,
-        })?;
+        let depth = parent.map_or(0, HomePath::depth);
+        let parent_stale = || stale(StaleWhat::Parent { depth }, parent.unwrap_or(&at));
+        let dir = match parent {
+            None => HOME,
+            Some(parent) => tree.walk_dir(parent).map_err(|e| match e.kind {
+                FsErrorKind::NotFound => parent_stale(),
+                _ => e,
+            })?,
+        };
         if file_id(dir).persistent() != *dir_id {
-            return Err(stale(
-                StaleWhat::Parent {
-                    depth: parent.depth(),
-                },
-                parent,
-            ));
+            return Err(parent_stale());
         }
-        if !is_temp_name(name) {
-            return Err(fs_err(FsErrorKind::NotTempName, parent));
-        }
-        let at = parent
-            .join(name)
-            .map_err(|_| fs_err(FsErrorKind::NotTempName, parent))?;
         match tree
             .child(dir, name)
             .map(|inode| tree.node(inode).entry_kind())
@@ -1320,6 +1328,31 @@ impl FsMutate for MemFs {
             Some(kind) => Err(fs_err(FsErrorKind::NotRegular(kind), &at)),
         }
     }
+}
+
+/// Where to report a name that is not a temporary name: the name under
+/// `parent` when it is one valid component, otherwise `parent`, or a
+/// sanitized copy of the name directly in home.
+fn temp_error_at(parent: Option<&HomePath>, name: &str) -> HomePath {
+    let joined = match parent {
+        Some(parent) => parent.join(name),
+        None => HomePath::parse(name),
+    };
+    if let Ok(at) = joined
+        && at.depth() == parent.map_or(0, HomePath::depth) + 1
+    {
+        return at;
+    }
+    if let Some(parent) = parent {
+        return parent.clone();
+    }
+    let sanitized: String = name
+        .chars()
+        .map(|c| if c == '/' || c == '\\' { '_' } else { c })
+        .collect();
+    HomePath::parse(&sanitized)
+        .or_else(|_| HomePath::parse(&format!("_{sanitized}")))
+        .unwrap_or_else(|_| unreachable!("a non-empty component without separators"))
 }
 
 #[cfg(test)]
