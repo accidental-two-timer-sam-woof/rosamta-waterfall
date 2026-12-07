@@ -160,6 +160,7 @@ classDiagram
     }
     class Profile
     class ProfileRule {
+        +id Option~String~
         +os Option~Platform~
         +hostname Option~String~
         +tags BTreeSet~Tag~
@@ -203,7 +204,7 @@ classDiagram
 
 ## 4. 詳細類別圖 D2：值的解析、範本與預檢
 
-對應 §4.4–§4.6。`TemplateValues` 只由 `PreflightChecker.check_inputs` 建立，`CompiledTemplate.render` 只接受它，未通過檢查的值因此無法進入範本。`TargetSet`、`ApplyPlan`、`StateLoadResult` 與 `FsObserve` 在 §4.10–§4.12 定義（D5、D6），這裡只畫出依賴。`SourceLoader` 只持有唯讀的 `FsObserve`。
+對應 §4.4–§4.6。`TemplateValues` 只由 `PreflightChecker.check_inputs` 建立，`CompiledTemplate.render` 只接受它，未通過檢查的值因此無法進入範本。`TargetSet`、`ApplyPlan`、`StateLoadResult` 與 `FsObserve` 在 §4.10–§4.12 定義（D5、D6），這裡只畫出依賴。`SourceLoader` 只持有唯讀的 `FsObserve`。`Resolved` 的欄位私有，只由 `ValueResolver` 建立；Profile 層的來源以 `RuleId` 表示，有 `id` 的條件在編輯後仍可辨認。
 
 ```mermaid
 classDiagram
@@ -216,14 +217,21 @@ classDiagram
         +is_conflicted(field) bool
     }
     class Resolved {
-        +value RawValue
-        +source ValueSource
-        +overridden Vec~ValueSource~
+        -value Located~RawValue~
+        -source ValueSource
+        -overridden Vec~ValueSource~
+        +value() Located~RawValue~
+        +source() ValueSource
+        +overridden() ValueSource[]
     }
     class ValueSource {
         +layer Layer
         +at SourceLocation
-        +rule Option~usize~
+        +rule Option~RuleId~
+    }
+    class RuleId {
+        +id Option~String~
+        +declared_at SourceLocation
     }
     class Layer {
         <<enumeration>>
@@ -289,6 +297,7 @@ classDiagram
     ResolvedValues *-- "0..*" Resolved
     Resolved *-- ValueSource
     ValueSource --> Layer
+    ValueSource *-- "0..1" RuleId
     SourceLoader --> TemplateEngine
     SourceLoader ..> FsObserve : 讀取來源
     SourceLoader ..> LoadedSource : 產生
@@ -306,17 +315,21 @@ classDiagram
 
 ## 5. 詳細類別圖 D3：設定載入與管理
 
-對應 §4.3、§4.7、§4.8。`WriteLock` 只能由 core 的 `WriteLock::acquire` 建立，`ManifestService` 的每個方法都要求它，再以 `bind` 取得 `BoundFs` 寫入。`ConfigLoader` 只持有唯讀的 `FsObserve`。`ManifestService` 的暫存檔都由 `TempJournal` 發行（§4.13）。`StateStore`、`WriteLock`、`BoundFs`、`SyncHook` 與檔案系統的 trait 在 §4.10、§4.11 定義（D5）。
+對應 §4.3、§4.7、§4.8。`WriteLock` 只能由 core 的 `WriteLock::acquire` 建立，`ManifestService` 的每個方法都要求它，再以 `bind` 取得 `BoundFs` 寫入。`ConfigLoader` 只持有唯讀的 `FsObserve`。`Layout` 的欄位私有，只能經由建構函式建立，三個目錄因此一定通過 `layout.overlap` 的檢查。`ManifestService` 的暫存檔都由 `TempJournal` 發行（§4.13）。`StateStore`、`WriteLock`、`BoundFs`、`SyncHook` 與檔案系統的 trait 在 §4.10、§4.11 定義（D5）。
 
 ```mermaid
 classDiagram
     direction LR
     class Layout {
-        +source HomePath
-        +config HomePath
-        +state HomePath
+        -source HomePath
+        -config HomePath
+        -state HomePath
         +config_dir(host, diags)$ Checked~HomePath~
         +new(host, source, diags)$ Checked~Layout~
+        +with_source(host, source, diags)$ Checked~Layout~
+        +source() HomePath
+        +config() HomePath
+        +state() HomePath
         +reserved() Vec~Reserved~
     }
     class ConfigLoader {
@@ -677,7 +690,7 @@ classDiagram
 
 ## 8. 詳細類別圖 D6：規劃、執行與回復
 
-對應 §4.12–§4.15，細化 03 的 C3 與 C4 的套用部分。`DesiredContent` 只由 `Planner` 建立，`ApprovedPlan` 只由 `ApplyService` 在預檢與模式檢查通過後建立；`Executor` 只接收 `ApprovedPlan`，只寫入 `DesiredContent` 的位元組。`Planner` 只持有 `FsObserve`；`Executor` 以 `WriteLock::bind` 取得 `BoundFs`，交給 `RecoveryManager` 與 `StateStore`。`RecoveryManager::temp_name` 委派給它持有的 `TempJournal`，`StagedTemp` 只由 `TempJournal` 發行。
+對應 §4.12–§4.15，細化 03 的 C3 與 C4 的套用部分。`DesiredContent` 只由 `Planner` 建立，`ApprovedPlan` 只由 `ApplyService` 在預檢與模式檢查通過後建立；`Executor` 只接收 `ApprovedPlan`，只寫入 `DesiredContent` 的位元組。`Planner` 只持有 `FsObserve`；`Executor` 以 `WriteLock::bind` 取得 `BoundFs`，交給 `RecoveryManager` 與 `StateStore`。`RecoveryManager::temp_name` 委派給它持有的 `TempJournal`，`StagedTemp` 只由 `TempJournal` 發行。`ApplyPlan` 不公開規劃時的 `LoadedState`，`Executor` 經由 `ApprovedPlan::state_base`（`pub(crate)`，圖中以 `~` 表示）取得。`ApplyOutcome` 的七個值與 exit code 的對應都在 core（§9.7）。
 
 ```mermaid
 classDiagram
@@ -708,9 +721,10 @@ classDiagram
         +items() PlanItem[]
         +drift_conflicts() Iterator
         +strict_blocked() bool
-        +state() LoadedState
     }
-    class ApprovedPlan
+    class ApprovedPlan {
+        ~state_base() LoadedState
+    }
     class PlanItem {
         +output OutputName
         +target HomePath
@@ -768,6 +782,18 @@ classDiagram
         +failure Option~ExecError~
         +recovery Option~RecoveryReport~
         +outcome() ApplyOutcome
+    }
+    class ApplyOutcome {
+        <<enumeration>>
+        Completed
+        Partial
+        AllRetained
+        PreflightFailed
+        StrictBlocked
+        RolledBack
+        RollbackFailed
+        +exit_code() u8
+        +rejected(diags)$ ApplyOutcome
     }
     class ItemResult {
         +target HomePath
@@ -828,6 +854,7 @@ classDiagram
     RecoveryManager *-- TempJournal : 本批的 journal
     TempJournal ..> StagedTemp : 唯一的發行者
     TempJournal ..> BoundFs : raw_temp_name、append_line
+    ApplyReport ..> ApplyOutcome : 計算
     ApplyReport *-- "0..*" ItemResult
     ApplyReport *-- "0..1" RecoveryReport
 ```

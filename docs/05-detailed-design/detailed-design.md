@@ -261,7 +261,7 @@ core 的 module 分成四層。依賴只能指向較低的層，或下表「可�
 | C4 管理方法的參數 | 加上 `&WriteLock`；`add` 改收 `AddRequest` | 以型別確保修改前已取得鎖定（§6.7）；納入時可以指定輸出名稱 |
 | C4 各服務的診斷 | 以 `&mut Diagnostics` 收集（§4.1） | 錯誤與警告走同一條路，USE-004 才能一次列出全部 |
 | C3 `PlanItem` | 動作與處理方式為 enum；細化 `observation`、`desired` 與紀錄變更（§4.12） | 依觀測核對並寫入既有的期望內容，以型別表達保留原因與紀錄更新 |
-| C3 `ApplyReport` | `outcome()`、`failure`、`recovery`（§4.14） | core 計算批次結果；CLI 依 §9.7 決定 exit code |
+| C3 `ApplyReport` | `outcome()`、`failure`、`recovery`（§4.14） | core 計算批次結果與 exit code（`ApplyOutcome::exit_code()`），CLI 只轉發（§9.7） |
 | C4 `Planner.targets` 與 `Planner.plan` | `TargetSet` 只含路徑資訊；`PlanInput` 提供已核對的規劃輸入 | 目標碰撞須在渲染前檢查（§4.6） |
 | C4 `FileSystem` | 拆成 `FsObserve`、`FsLockProbe`、`FsLockAcquire`、`FsMutate` 四個 trait | 唯讀的服務只拿到 `FsObserve`，編譯期就呼叫不到寫入與鎖定的方法（§4.10） |
 | C4 的 `FileSystem.prepare`、`Prepared.execute`、`Executed.confirm` | `FsMutate::prepare` 接收 `BindProof` 及具體的 `FsOp`；`confirm` 回傳 `OpOutcome` | 同步點落在各次呼叫之間，備份與快照也沿用同一操作契約（§4.10、§8.2） |
@@ -520,6 +520,7 @@ pub struct Assignment {
 pub struct Profile { pub rules: Vec<ProfileRule> }      // profile.toml 不存在時為空
 
 pub struct ProfileRule {
+    pub id: Option<String>,           // 使用者給的規則名稱（§5.7），同一檔案內不得重複
     pub index: usize,                 // 在檔案中的順序，只用來顯示；結果不受它影響（FR-PRF-011）
     pub os: Option<Platform>,
     pub hostname: Option<String>,
@@ -571,7 +572,8 @@ pub fn modules() -> &'static ModuleSet;
 **位置**：`layout` module 依 §5.1 決定三個目錄，`ConfigLoader` 使用它。
 
 ```rust
-pub struct Layout { pub source: HomePath, pub config: HomePath, pub state: HomePath }
+/// 欄位私有，只能經由下列建構函式建立，因此一定通過了它們的檢查。
+pub struct Layout { source: HomePath, config: HomePath, state: HomePath }
 pub struct BatchId(String); // §5.1 的批次編號，可能帶 -2、-3；由 RecoveryManager 選定（§4.13）
 impl Layout {
     /// 設定目錄，依 XDG_CONFIG_HOME 或預設位置（§5.1）。
@@ -579,9 +581,13 @@ impl Layout {
     /// 狀態目錄，依 XDG_STATE_HOME 或預設位置。取得鎖定前使用（§6.7）。
     pub fn state_dir(host: &HostContext, diags: &mut Diagnostics) -> Checked<HomePath>;
     /// 三個目錄，來源目錄依本機設定的 source；未設定時為 None。
+    /// 三個目錄都不等於 home，元件序列也互不包含，否則回報 layout.overlap。
     pub fn new(host: &HostContext, source: Option<&Located<RawPath>>, diags: &mut Diagnostics) -> Checked<Layout>;
-    /// 指定來源目錄；初始化使用（§4.16）。
+    /// 指定來源目錄；初始化使用（§4.16）。檢查同 new。
     pub fn with_source(host: &HostContext, source: HomePath, diags: &mut Diagnostics) -> Checked<Layout>;
+    pub fn source(&self) -> &HomePath;
+    pub fn config(&self) -> &HomePath;
+    pub fn state(&self) -> &HomePath;
     pub fn local_settings(&self) -> HomePath;   // <設定目錄>/local.toml
     pub fn manifest(&self) -> HomePath;
     pub fn profile(&self) -> HomePath;
@@ -634,7 +640,7 @@ pub mod schema {
 
 `ConfigLoader` 以 `schema::keys` 判定不認得的鍵，並列出該位置可用的鍵（FR-MAN-029）；`schema` 子指令以同一份資料產生說明（IF-005、§9.9）。說明與實際接受的鍵因此出自同一個來源。
 
-呼叫順序：`load_layout` → `load`。`load_layout` 把 `Layout::config_dir` → `load_local` → `Layout::new` 的順序寫在一處，套用、管理與查詢都呼叫它；初始化的來源目錄可能由參數指定，另以 `load_local` 與 `Layout::with_source` 建立（§4.16）。`layout` 在第 0 層，不能使用 `config` 的 `LocalSettings`，也不讀取檔案，所以 `Layout::new` 只接收 `source` 的值，只做文字的處理；三個目錄是否互相包含要依 §6.2 的位置鍵判定，由初始化負責（§5.2、§4.16）。
+呼叫順序：`load_layout` → `load`。`load_layout` 把 `Layout::config_dir` → `load_local` → `Layout::new` 的順序寫在一處，套用、管理與查詢都呼叫它；初始化的來源目錄可能由參數指定，另以 `load_local` 與 `Layout::with_source` 建立（§4.16）。`layout` 在第 0 層，不能使用 `config` 的 `LocalSettings`，也不讀取檔案，所以 `Layout::new` 只接收 `source` 的值，只做文字的處理：以元件序列比較三個目錄，等於 home 或互相包含時回報 `layout.overlap`。欄位是私有的，其他 module 無法以 struct literal 建立 `source` 等於 `state` 之類的佈局，§5.2 的保留位置（A11）因此不會被繞過。文字比較看不出連結與 bind mount 造成的包含，依 §6.2 的位置鍵判定由初始化負責（§5.2、§4.16）。
 
 **前置條件**：會寫入的子指令已取得鎖定（§6.7），讀到的檔案在指令結束前不會被其他 rosamta 程序改寫。預覽與查詢不取得鎖定，讀到的是當下的檔案。
 
@@ -673,6 +679,8 @@ pub mod schema {
 | `config.duplicate-module` | 同一個模組在兩個檔案宣告，列出每一處（§5.5） |
 | `config.invalid-field-decl` | 欄位宣告不合理：`options` 為空或重複、`min` 大於 `max`、`min`/`max` 用在不適用的型別等 |
 | `config.missing-manifest` | 來源目錄沒有 `manifest.toml` |
+| `profile.duplicate-rule-id` | `profile.toml` 中兩條規則的 `id` 相同，列出兩處的行（§5.7） |
+| `layout.overlap` | 來源目錄、設定目錄或狀態目錄等於 home，或以元件序列比較時互相包含（§5.2） |
 
 **隱藏的設計決定**：設定檔使用 TOML 與 toml_edit，其他 module 只看到 `RawValue`、`Located` 等本 module 的型別；BOM、換行與行號的對應；逐表格檢查的方式；找出重複輸出宣告位置的方式；內建資源的嵌入方式與合併演算法。
 
@@ -695,13 +703,23 @@ pub enum Layer { BuiltinDefault = 1, UserModule = 2, Profile = 3, Local = 4 }
 pub struct ValueSource {
     pub layer: Layer,
     pub at: SourceLocation,     // 內建預設值為 Origin::Builtin
-    pub rule: Option<usize>,    // Profile 層：是哪一個條件
+    pub rule: Option<RuleId>,   // Profile 層：是哪一個條件
 }
 
+/// Profile 條件的識別。id 是使用者給的名稱，在檔案前方插入新條件時不變；
+/// declared_at 只是位置，會隨編輯改變。
+pub struct RuleId { pub id: Option<String>, pub declared_at: SourceLocation }
+
+/// 欄位私有，只由 ValueResolver 建立。
 pub struct Resolved {
-    pub value: Located<RawValue>,
-    pub source: ValueSource,
-    pub overridden: Vec<ValueSource>, // 被較高層級取代的較低層級設定，由高到低
+    value: Located<RawValue>,
+    source: ValueSource,
+    overridden: Vec<ValueSource>, // 被較高層級取代的較低層級設定，由高到低
+}
+impl Resolved {
+    pub fn value(&self) -> &Located<RawValue>;
+    pub fn source(&self) -> &ValueSource;
+    pub fn overridden(&self) -> &[ValueSource];
 }
 
 pub struct ResolvedValues {
@@ -715,7 +733,7 @@ impl ResolvedValues {
 }
 ```
 
-C2 的 `Resolved` 同時包含值與來源。這裡另保留被較高層級取代的來源，供欄位查詢（§4.9）。
+C2 的 `Resolved` 同時包含值與來源。這裡另保留被較高層級取代的來源，供欄位查詢（§4.9）。條件原本以陣列索引識別，在檔案前方插入條件後，所有索引都會改變；改為 `RuleId` 後，有 `id` 的條件在 JSON 輸出中保持穩定（MNT-003、§9.6）。
 
 **前置條件**：`config` 與 `local` 由 `ConfigLoader` 產生。`config` 不完整時仍可呼叫，結果只涵蓋讀到的部分。
 
@@ -910,6 +928,7 @@ impl PreflightChecker {
 | 目標 | 走訪目標的上層目錄失敗，例如權限不足（§4.12） | FR-PLN-007 | `preflight.target-path` |
 | 計畫 | 必須操作的目標或來源的類型不受支援，包括目標的某一層上層不是目錄（04 §3.1、§4.12） | FR-PLN-007、DC-003 | `preflight.unsupported-type` |
 | 計畫 | 要接管的連結與狀態目錄不在同一個檔案系統（§6.5） | SEC-002 | `preflight.backup-device` |
+| 計畫 | `--overwrite`、`--accept`、`--delete-modified` 指定的路徑不在計畫中（錯誤），或不是 drift 衝突、已修改的舊輸出（警告）。由 `Planner::plan` 比對時回報（§4.12） | FR-DRF-005、FR-DRF-006、FR-DRF-014 | `choices.unknown-target`、`choices.no-conflict` |
 
 嚴格模式的 drift 衝突不屬於預檢，由 `ApplyService` 的模式檢查處理（04 §2、§4.15）。
 
@@ -1566,7 +1585,7 @@ impl ApplyPlan {
     pub fn items(&self) -> &[PlanItem];                       // 依執行順序，也是預覽列出的順序
     pub fn drift_conflicts(&self) -> impl Iterator<Item = &PlanItem>;
     pub fn strict_blocked(&self) -> bool;                     // 嚴格模式且有 drift 衝突（FR-DRF-009）
-    pub fn state(&self) -> &LoadedState;
+    // 不公開規劃時的 LoadedState；Executor 經由 ApprovedPlan::state_base 取得（§4.14）
 }
 
 pub struct PlanItem {
@@ -1653,11 +1672,11 @@ C3 的 `action`、`disposition` 在本節以 enum 表示，保留原因隨 `Reta
   三種情況都提示重新執行 `rosamta forget <名稱>`，完成中斷的停止管理（§5.13）。
 - 沒有被啟用輸出比對到的紀錄，各產生一個清除項目，依 §5.11 的清除表。觀測遇到 `LinkInPath` 時為 `Retain(LocationUnconfirmed)`；位於保留位置時為 `Retain(Reserved)`；已修改而 `choices` 指定刪除時為 `Resolve(Delete)`。
 - 嚴格模式：drift 衝突一律為 `Retain(DriftConflict)`，不套用 `choices`（03 §12「嚴格模式與 exit code」），`strict_blocked()` 為 `true`。
-- `Selector::Path` 以位置鍵與項目比較。沒有比對到任何 drift 衝突（`drift`）或已修改的舊輸出（`delete_modified`）時，回報警告 `apply.choice-unmatched`。同一個項目同時被指定覆寫與接受時，回報錯誤 `apply.choice-conflict`；`All` 與 `Path` 都指定時，`Path` 優先。
+- `Selector::Path` 以與 `targets` 相同的正規化轉成位置鍵，再與項目比較。不對應計畫中的任何項目時，回報錯誤 `choices.unknown-target`：多半是路徑打錯，照常套用會讓使用者以為指定生效，`plan` 因此回傳 `Err`。對應到項目，但該項目不是 drift 衝突（`drift`）或已修改的舊輸出（`delete_modified`）時，回報警告 `choices.no-conflict`：指定沒有作用，但計畫本身正確。同一個項目同時被指定覆寫與接受時，回報錯誤 `apply.choice-conflict`；`All` 與 `Path` 都指定時，`Path` 優先。
 - 順序：先列清除項目，再列啟用輸出，各自依 `target` 排序。清除在前，舊輸出刪除後空出的路徑才能給新輸出使用。新目標的某一層上層是本批要刪除的舊輸出時，該項目的觀測改為「從那一層起不存在」；上層是其他非目錄的項目（`blocker`）時，`check_plan` 回報 `preflight.unsupported-type`。
 - `Planner` 只持有 `FsObserve`，編譯期就無法寫入（FR-PLN-004）。
 
-**錯誤**：`template.render`（§4.5）；`apply.choice-conflict`、`apply.choice-unmatched`（警告）；觀測時的讀取失敗為 `plan.inspect-failed`，附路徑與作業系統的錯誤。
+**錯誤**：`template.render`（§4.5）；`apply.choice-conflict`、`choices.unknown-target`、`choices.no-conflict`（警告）；觀測時的讀取失敗為 `plan.inspect-failed`，附路徑與作業系統的錯誤。
 
 **隱藏的設計決定**：紀錄與目標的比對方式；項目的順序；`Choices` 的優先順序；期望內容保存在記憶體中。
 
@@ -1773,6 +1792,10 @@ pub struct RecoveryFailure {
 ```rust
 /// 通過 check_plan 與模式檢查的計畫。建構函式是 pub(crate)，只有 ApplyService 建立（§11.3 的測試檢查）。
 pub struct ApprovedPlan(ApplyPlan);
+impl ApprovedPlan {
+    /// 規劃時載入的狀態；RecoveryManager::begin 與 StateStore::commit 都以它為基準。
+    pub(crate) fn state_base(&self) -> &LoadedState;
+}
 
 pub struct Executor<'a> {
     fs: &'a dyn FsMutate, layout: &'a Layout, sync: &'a dyn SyncHook, state: &'a StateStore<'a>,
@@ -1793,7 +1816,21 @@ pub struct ApplyReport {
 }
 impl ApplyReport { pub fn outcome(&self) -> ApplyOutcome; }
 
-pub enum ApplyOutcome { Completed, Partial, Failed } // B-5；exit code 的對應見 §9.7
+pub enum ApplyOutcome {
+    Completed,        // 全部完成，包括空計畫（FR-APL-006）
+    Partial,          // 有完成也有保留（FR-APL-007）
+    AllRetained,      // 只有保留（FR-APL-008）
+    PreflightFailed,  // 預檢失敗，沒有執行
+    StrictBlocked,    // 嚴格模式下有 drift 衝突，沒有執行（FR-DRF-009）
+    RolledBack,       // 執行錯誤，已全部回復（FR-APL-003）
+    RollbackFailed,   // 執行錯誤，有項目或狀態檔未能回復（FR-APL-004）
+}
+impl ApplyOutcome {
+    /// 套用唯一的 exit code 對應（B-5）：Completed 為 0，Partial 為 2，其餘為 1。
+    pub fn exit_code(&self) -> u8;
+    /// apply 回傳 Err 時的結果：有 apply.strict-conflict 為 StrictBlocked，否則為 PreflightFailed。
+    pub fn rejected(diags: &Diagnostics) -> ApplyOutcome;
+}
 
 pub struct ItemResult {
     pub output: OutputName,
@@ -1822,7 +1859,7 @@ pub enum ExecErrorKind {
 }
 ```
 
-依 C3 的分工，core 的 `outcome()` 計算批次結果；§9.7 將 `Completed`、`Partial`、`Failed` 對應到 `0`、`2`、`1`。批次在第一個執行錯誤就停止（§6.6），原始錯誤記在 `failure`，各項回復結果記在 `recovery`。
+依 C3 的分工，core 的 `outcome()` 計算批次結果，exit code 也由 core 的 `ApplyOutcome::exit_code()` 決定，執行檔只轉發（§9.7）。原本三個值的 `Failed` 混合了五種情況，自動化程式要再讀診斷才知道是預檢失敗還是回復失敗；七個值分開後，JSON 的 `outcome` 就能說明（§9.6）。批次在第一個執行錯誤就停止（§6.6），原始錯誤記在 `failure`，各項回復結果記在 `recovery`。
 
 **每個項目的操作**（§6.6 步驟 2）：
 
@@ -1846,10 +1883,10 @@ pub enum ExecErrorKind {
 
 - 先以 `lock.bind(fs)` 取得 `BoundFs`，之後的寫入、`RecoveryManager` 與 `StateStore::commit` 都使用它；`bind` 失敗時不改動任何檔案。
 - 依 §6.6 的六個步驟。計畫有要改動的目標或要提交狀態時才呼叫 `RecoveryManager::begin`；否則直接執行步驟 3 與 5。
-- 新的狀態從 `plan.state()` 複製，依每個 `Done` 項目的 `RecordChange` 修改：`Rename` 只把 `record_before` 的名稱改成本項目的輸出名稱，其他欄位不變；`Remove` 刪除 `record_before`；`Put` 刪除 `record_before`，再加入新紀錄，名稱與目標是本項目的，`parent` 取自操作後（或規劃時，若沒有操作）父目錄的 `PersistentId`。保留的項目不改紀錄（FR-APL-009）。新狀態與載入時的位元組相同時不提交。
+- 新的狀態從 `plan.state_base()` 複製，依每個 `Done` 項目的 `RecordChange` 修改：`Rename` 只把 `record_before` 的名稱改成本項目的輸出名稱，其他欄位不變；`Remove` 刪除 `record_before`；`Put` 刪除 `record_before`，再加入新紀錄，名稱與目標是本項目的，`parent` 取自操作後（或規劃時，若沒有操作）父目錄的 `PersistentId`。保留的項目不改紀錄（FR-APL-009）。新狀態與載入時的位元組相同時不提交。
 - 步驟 3、5 的核對以 `inspect` 進行：寫入的項目核對身分與 `written`；刪除的項目核對仍不存在，父目錄相同；其他項目核對身分、版本與宣告的權限仍與 `observation` 相同。狀態檔核對身分與版本。
 - 任何一步失敗，停止處理後續項目，呼叫 `rollback`。失敗的項目為 `Failed`，已處理的項目依回復結果為 `Reverted` 或 `NotReverted`，未處理的為 `NotRun`，保留的項目仍為 `Retained`。drift 衝突與未授權的接管不是執行錯誤，不觸發回復（03 S5）。
-- `outcome()`：有 `failure` 為 `Failed`；否則沒有保留項目為 `Completed`（包括空計畫，FR-APL-006）；有完成也有保留為 `Partial`（FR-APL-007）；只有保留為 `Failed`（FR-APL-008）。「不變」算完成。
+- `outcome()`：有 `failure` 時，`recovery` 的 `failures` 為空且狀態檔不是 `NotRestored` 為 `RolledBack`，否則為 `RollbackFailed`；沒有 `failure` 時，沒有保留項目為 `Completed`（包括空計畫，FR-APL-006），有完成也有保留為 `Partial`（FR-APL-007），只有保留為 `AllRetained`（FR-APL-008）。「不變」算完成。`PreflightFailed` 與 `StrictBlocked` 沒有 `ApplyReport`，由 `ApplyOutcome::rejected` 得到。
 - `RecoveryManager` 回傳的 `FsError` 轉成 `ExecError`：`Stale` 為 `ExecErrorKind::Stale`，其他為 `Fs`，`item` 是正在處理的項目。
 - `ExecErrorKind` 的每個值有固定的字串，見上方的註解。
 
@@ -2256,6 +2293,7 @@ width = 40
 | `tags` | 字串陣列 | 主機必須具備的標籤，全部都要有 | FR-PRF-003 |
 | `enable` | 字串陣列 | 條件成立時啟用的輸出名稱 | FR-PRF-005 |
 | `values` | 表格 | `[rules.values.<模組>]`，條件成立時的欄位值，屬於覆寫層級 3 | FR-PRF-008 |
+| `id` | 字串 | 選填。條件的名稱，格式同輸出名稱（§5.3），同一檔案內不得重複。欄位查詢以它表示值來自哪個條件 | FR-PRF-013 |
 
 ```toml
 [[rules]]                   # 所有主機
@@ -2267,6 +2305,7 @@ tags = ["laptop"]
 enable = ["ghostty"]
 
 [[rules]]
+id = "work"
 tags = ["work"]
 enable = ["ssh-config"]
 [rules.values.font]
@@ -2274,6 +2313,8 @@ size = 13
 ```
 
 `os`、`hostname`、`tags` 都沒寫的條件對所有主機成立。同一條件內的項目全部符合才成立；一個輸出被多個條件啟用時，任一條件成立就啟用（FR-PRF-007）。條件的列出順序不影響結果：兩個成立的條件設定同一個欄位時，預檢失敗並列出兩處（FR-PRF-012），不由順序決定勝負。不成立的條件中的 `values` 不參與比較。
+
+`id` 讓欄位查詢的來源在編輯後仍可辨認：沒有 `id` 的條件只能以所在的行表示，在前方插入條件後行號就變了。兩條規則的 `id` 相同時，載入失敗，列出兩處的行（`profile.duplicate-rule-id`）。`id` 已列在 `config::schema` 中，`schema profile` 會說明它。
 
 `enable` 列出不存在的輸出名稱時，只在標準錯誤顯示警告，不阻擋套用。停止管理（FR-MAN-025）只修改 manifest，Profile 中留下的名稱因此不會讓下次套用失敗。
 
@@ -3071,11 +3112,11 @@ error[preflight.collision]: outputs "nvim" and "nvim-work" have the same target 
 
 | 前綴 | 階段 | 定義 |
 | --- | --- | --- |
-| `config.` | 讀取與編輯設定檔 | §4.3、§4.7 |
+| `config.`、`profile.`、`layout.` | 讀取與編輯設定檔、Profile 規則的 `id`、三個目錄的位置 | §4.3、§4.7 |
 | `values.` | 覆寫層級的解析 | §4.4 |
 | `template.` | 範本與原樣複製來源 | §4.5 |
 | `preflight.` | 預檢 | §4.6 |
-| `plan.`、`apply.` | 規劃、處理方式、模式檢查與批次的清理 | §4.12、§4.13、§4.15 |
+| `plan.`、`apply.`、`choices.` | 規劃、處理方式、模式檢查與批次的清理 | §4.12、§4.13、§4.15 |
 | `exec.`、`recovery.` | 執行與回復 | §4.13、§4.14 |
 | `manage.` | 納入、修改屬性、停止管理 | §4.8 |
 | `query.` | 查詢 | §4.9 |
@@ -3096,7 +3137,11 @@ error[preflight.collision]: outputs "nvim" and "nvim-work" have the same target 
 | `lock.apply-in-progress` | 鎖定檔的路徑；說明另一個 rosamta 程序正在寫入，`txn/` 中的批次目錄可能屬於它 | 等該程序結束後再執行 |
 | `plan.inspect-failed` | 目標路徑、作業系統的錯誤 | — |
 | `apply.strict-conflict` | 輸出名稱與目標路徑 | 以預設模式套用，或以 `--overwrite`、`--accept` 指定處理後再以嚴格模式套用 |
-| `apply.choice-conflict`、`apply.choice-unmatched` | 選項與路徑 | 以 `rosamta status` 查看 drift 衝突的路徑 |
+| `apply.choice-conflict` | 選項與路徑 | 以 `rosamta status` 查看 drift 衝突的路徑 |
+| `choices.unknown-target` | 選項與路徑；說明計畫中沒有這個目標 | 檢查路徑是否打錯，以 `rosamta status` 查看計畫的目標 |
+| `choices.no-conflict` | 選項與路徑；說明該目標沒有 drift 衝突，指定不會改變結果 | — |
+| `profile.duplicate-rule-id` | `id` 與兩處的位置 | 把其中一條改成不同的 `id` |
+| `layout.overlap` | 兩個目錄的路徑 | 以 `XDG_*` 或 `--source` 把目錄分開 |
 | `apply.stale-batch` | 批次編號；說明上次沒有正常結束，殘留的檔案已清理或尚未清理 | 預覽與查詢時：執行任何會寫入的子指令來清理 |
 | `apply.cleanup` | 未能刪除的路徑、作業系統的錯誤 | — |
 | `recovery.journal-corrupt` | journal 的路徑與損毀的行號；說明列出的暫存檔都沒有刪除 | 確認後自行刪除 `txn/` 中的該目錄與其中列出的暫存檔 |
@@ -3113,7 +3158,7 @@ error[preflight.collision]: outputs "nvim" and "nvim-work" have the same target 
 
 `--format json` 時：
 
-- 標準輸出只有一個 JSON 文件，以換行結束。子指令失敗時同樣輸出。只有沒有產生結果時，`result` 才是 `null`，例如預檢失敗、取不到鎖定，或初始化在取得來源時失敗。`apply` 回傳了套用回報時，即使 `outcome` 為 `failed`、exit code 為 `1`，`result` 仍是完整的回報，包括逐項的 `items`、`failure` 與 `recovery`（FR-APL-003–005），exit code 依 §9.7 由 `outcome` 決定。`init` 的 `apply` 欄位相同。
+- 標準輸出只有一個 JSON 文件，以換行結束。子指令失敗時同樣輸出。只有沒有產生結果時，`result` 才是 `null`，例如 `diff` 預檢失敗、取不到鎖定，或初始化在取得來源時失敗。`apply` 一定有 `outcome`：預檢或模式檢查失敗時，`outcome` 為 `preflight-failed` 或 `strict-blocked`，其他欄位為 `null` 或空陣列；回傳了套用回報時，即使 `outcome` 為 `rolled-back`、exit code 為 `1`，`result` 仍是完整的回報，包括逐項的 `items`、`failure` 與 `recovery`（FR-APL-003–005）。exit code 依 §9.7 由 `ApplyOutcome::exit_code()` 決定。`init` 的 `apply` 欄位相同。
 - 標準錯誤的每個診斷是一行 JSON（JSON Lines），包括 §9.5 由執行錯誤轉成的診斷。錯誤與警告不出現在標準輸出（IF-008）。
 - 參數錯誤，以及 `help`、`--help`、`--version`，以文字輸出（§9.2）。
 
@@ -3137,7 +3182,7 @@ error[preflight.collision]: outputs "nvim" and "nvim-work" have the same target 
 | `list` | `outputs`。每個輸出：`name`、`kind`、`enabled`、`enabled_by`（位置的清單）、`target`（`{"path"}`，或無法取得時 `{"unavailable"}` 附原因）、`source`（`{"template"}`、`{"builtin_template"}` 或 `{"copy"}`）、`ownership`、`permissions`、`takeover` |
 | `query refs` | `outputs`、`undetermined`，每個為 `{"name", "target", "enabled"}` |
 | `query output` | `outputs`，每個另有 `source` 與 `references`（`{"fields", "modules"}`） |
-| `query value` | `field`、`declared_at`、`value`、`source`（`{"layer", "location", "rule"}`）、`overridden` |
+| `query value` | `field`、`declared_at`、`value`、`source`（`{"layer", "location", "rule"}`，`rule` 為 `{"id", "declared_at"}`，不是 Profile 層時為 `null`）、`overridden`。`rule.id` 在前方插入其他條件時不變；`rule.declared_at` 只是位置，會隨編輯改變 |
 | `add`、`modify`、`forget` | `output`、`changes`（每個為 `{"path", "kind"}`）、`unchanged` |
 | `init` | `source`、`source_created`、`changes`、`apply`（同 `apply` 的 `result`，沒有套用時為 `null`） |
 | `schema` | `kind`、`keys`（每個為 `{"key", "type", "required", "default", "description"}`）、`example`；`schema builtin` 為 `modules`，每個欄位為 `{"name", "type", "required", "range", "default", "description"}` |
@@ -3155,7 +3200,7 @@ error[preflight.collision]: outputs "nvim" and "nvim-work" have the same target 
 | `RetainReason` | `drift-conflict`、`unmanaged`、`modified`、`unsupported-type`、`location-unconfirmed`、`reserved`、`forget-pending` |
 | `EntryKind`（`entry_kind`，只用於 `unmanaged`、`unsupported-type`） | `regular`、`directory`、`symlink`、`fifo`、`device`、`socket`、`reparse-point` |
 | `ItemStatus` | `done`、`retained`、`failed`、`reverted`、`not-reverted`、`not-run` |
-| `ApplyOutcome` | `completed`、`partial`、`failed` |
+| `ApplyOutcome` | `completed`、`partial`、`all-retained`、`preflight-failed`、`strict-blocked`、`rolled-back`、`rollback-failed` |
 | `StateRecovery` | `untouched`、`restored`、`not-restored` |
 | `RecoveryFailureKind` | 代碼 `recovery.changed`、`recovery.snapshot-mismatch`、`recovery.occupied`、`recovery.failed` |
 | `ChangeKind` | `created`、`modified`、`removed` |
@@ -3168,12 +3213,12 @@ JSON 的型別定義在執行檔的 `output::json`（§9.10），由 core 的型
 
 | 子指令 | `0` | `2` | `1` |
 | --- | --- | --- | --- |
-| `apply` | `ApplyOutcome::Completed` | `Partial` | `Failed`；或 `apply` 回傳 `Err`，例如預檢或模式檢查失敗 |
-| `init` | 有第一次套用時同 `apply`；沒有時，`Diagnostics` 沒有錯誤 | 第一次套用為 `Partial` | 初始化失敗；第一次套用為 `Failed` 或預檢失敗 |
+| `apply` | `ApplyOutcome::Completed` | `Partial` | `AllRetained`、`PreflightFailed`、`StrictBlocked`、`RolledBack`、`RollbackFailed` |
+| `init` | 有第一次套用時同 `apply`；沒有時，`Diagnostics` 沒有錯誤 | 第一次套用為 `Partial` | 初始化失敗；第一次套用為其他五種結果 |
 | 其他子指令 | `Diagnostics` 沒有錯誤 | — | 有錯誤 |
 | 所有子指令 | `--help`、`--version` | — | 參數錯誤、取不到鎖定、`XDG_*` 不合法（§5.1）、程式內部的錯誤 |
 
-- 套用的對應來自 B-5 與 FR-APL-006–008，`outcome()` 的判定見 §4.14。`apply` 回傳 `Ok` 時只看 `outcome()`；此時 `Diagnostics` 中只有清理的警告，不影響結果。
+- 套用的對應來自 B-5 與 FR-APL-006–008，只寫在 core 的 `ApplyOutcome::exit_code()`，執行檔不另外對應。`outcome()` 的判定見 §4.14；`apply` 回傳 `Err` 時以 `ApplyOutcome::rejected` 取得結果。`apply` 回傳 `Ok` 時只看 `outcome()`；此時 `Diagnostics` 中只有清理的警告，不影響結果。
 - 初始化的第一次套用以 `apply_with_layout` 回傳 `Err` 時，`InitializationResult::apply` 為 `None`，錯誤在 `Diagnostics` 中，所以回傳 `1`（FR-INI-011）。
 - 預覽與摘要只回答「計畫是否產生」：有 drift 衝突，或嚴格模式下套用會被阻擋，仍回傳 `0`，由輸出的 `blocked` 與各項目說明。IF-007 規定套用以外的子指令只以成功與失敗區分；`2` 留給 B-5 的「有保留的項目」。
 - `query refs` 有無法判定的輸出時回報錯誤，回傳 `1`，結果不會被當成完整的答案（FR-QRY-004、§4.9）。
@@ -3272,7 +3317,7 @@ Valente 以 conceptual integrity 指系統的一致性：同類的問題以同�
 | 使用者輸入的問題一律以 `Diagnostic` 回報；`FsError` 只在 core 內部，由使用它的類別轉成自己的代碼；執行錯誤記在 `ApplyReport`，由執行檔轉成診斷（§9.5）。panic 只表示程式本身的錯誤 | 內建資源的錯誤是程式的錯誤，以 panic 處理（§4.2） | review；core 啟用 clippy 的 `unwrap_used` 與 `expect_used`，維持內部不變量的 `expect` 須加 `allow` 並寫出理由 |
 | 輸出、狀態檔、manifest、本機設定、來源副本與暫存目錄依觀測核對後寫入（§6.3） | git 寫入暫存目錄（§4.16）；取得鎖定時由 `FsLockAcquire` 準備狀態目錄與鎖定檔（§4.10） | 寫入方法要求 `&BindProof`，只能經由 `WriteLock::bind` 取得；core 禁用 `std::fs`（§11.3） |
 | 前置條件以型別表示（§10.2） | — | 編譯器；建構函式的限制見 §11.3 |
-| 每條規則只寫在一處：Profile 的判定在 `ProfileRule::matches`；覆寫層級在 `ValueResolver`；路徑的正規化在 `path`；位置的比較在 `LocationKey::relation`；§5.11 的判定在 `Planner`；讀取設定的順序在 `ConfigLoader::load_layout`；接受的鍵在 `config::schema`；exit code 在執行檔（§9.7）；JSON 的欄位在 `output::json` | — | review；§11.3 的 module 依賴檢查讓其他 module 無法引用這些規則的內部 |
+| 每條規則只寫在一處：Profile 的判定在 `ProfileRule::matches`；覆寫層級在 `ValueResolver`；路徑的正規化在 `path`；位置的比較在 `LocationKey::relation`；§5.11 的判定在 `Planner`；讀取設定的順序在 `ConfigLoader::load_layout`；接受的鍵在 `config::schema`；套用的 exit code 在 `ApplyOutcome::exit_code()`，其他子指令的在執行檔（§9.7）；JSON 的欄位在 `output::json` | — | review；§11.3 的 module 依賴檢查讓其他 module 無法引用這些規則的內部 |
 | 外部套件與平台 API 只出現在一個 module：TOML 在 `config` 與 `docedit`，MiniJinja 在 `template`，系統呼叫在 platform，參數解析在執行檔的 `cli` | `serde_json` 用在 `state` 的狀態檔與執行檔的 JSON 輸出，兩者的格式互不相關 | 各 crate 的 `Cargo.toml` 只列需要的套件（§3.1）；module 依賴檢查 |
 | 主機資訊、環境變數、時間、檔案系統與 git 都由呼叫端傳入，core 不自行取得（§8.1） | — | clippy 的 `disallowed-methods`、`disallowed-types`（§11.3） |
 | 命名一致：代碼為 `<階段>.<kebab-case>`（§9.5）；enum 的字串為 kebab-case，文字與 JSON 相同（§9.6）；home 內的路徑在文字中寫成 `~/`，在 JSON 中是絕對路徑；用語與 SRS §1.3 相同 | — | review；JSON 範例的比對（§9.6） |
@@ -3345,6 +3390,7 @@ core 另外啟用 `clippy::unwrap_used` 與 `clippy::expect_used`（§11.1）。
 | D8 | `FileSystem` 把唯讀、鎖定準備與寫入放在同一個 trait：唯讀的 `Planner`、`QueryService` 也看得到寫入方法，而 `ensure_private_dir` 與 `lock` 不要求鎖定就能呼叫；`WriteLock` 也沒有與建立它的實作綁定。原本列為接受的 A1 | ISP、封裝 | 拆成 `FsObserve`、`FsLockProbe`、`FsLockAcquire`、`FsMutate`；寫入方法改要求 `BindProof`；`WriteLock` 只由 core 的 `acquire` 建立，以 `InstanceToken` 與 `bind` 核對實作（§3.2、§4.10、§11.3；SDS W-1） |
 | D9 | `GitClient` 定義在第 3 層的 `init`，由 platform 實作，platform 因此依賴第 3 層；`InitializationService` 依賴具體的 `ApplyService`，第一次套用又重新讀取剛寫入的本機設定；`SyncHook` 被歸為 Observer | 依賴方向、DIP、命名 | `GitClient` 移到 `ports`；新增 `ApplyUseCase::apply_with_layout`，初始化傳入已驗證的 `Layout`；`SyncHook` 改稱 Test Seam（§3.2、§4.15、§4.16、§10.1；SDS W-3） |
 | D10 | 管理與初始化寫入來源目錄時，暫存檔沒有登記，中止後留在使用者的 git 工作樹中，`clean_stale` 只能以名稱掃描狀態目錄與設定目錄；暫存檔名稱也可以不經 journal 取得 | 資訊隱藏、conceptual integrity | 新增第 2 層的 `TempJournal`，作為 `StagedTemp` 唯一的發行者，套用、管理與初始化共用；journal 每行有 `dir_id`、嚴格的名稱與 CRC32。拒絕在 `clean_stale` 重做 `forget` 等高層操作：那會讓第 2 層依賴 `docedit` 與 `manage`，也讓 `apply` 修改來源目錄；中斷的停止管理改由 §4.12 的 `forget_pending` 列保留目標（§4.8、§4.11–§4.13、§6.5；SDS W-4） |
+| D11 | `Layout`、`Resolved` 的欄位公開，其他 module 能以 struct literal 建立未檢查的值；欄位查詢以陣列索引表示 Profile 條件，插入條件後索引全變；`ApplyPlan::state()` 把內部的 `LoadedState` 交給 CLI；三值的 `ApplyOutcome` 混合了不同的失敗，exit code 的對應寫在執行檔；指定處理方式的路徑打錯時只有警告 | 封裝、Demeter、conceptual integrity | 欄位改為私有；Profile 規則新增可選的 `id` 並檢查重複，`ValueSource::rule` 改為 `RuleId`；移除 `ApplyPlan::state()`，改由 `ApprovedPlan::state_base()`（`pub(crate)`）提供；`ApplyOutcome` 改為七個值並由 core 提供 `exit_code()`；分開 `choices.unknown-target`（錯誤）與 `choices.no-conflict`（警告）（§4.3、§4.4、§4.12、§4.14、§5.7、§9.6、§9.7；SDS W-5） |
 
 接受、不修改的問題：
 
