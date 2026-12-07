@@ -64,6 +64,16 @@
 //! };
 //! ```
 //!
+//! Other crates cannot skip the checks in `Layout::new` with a struct
+//! literal:
+//!
+//! ```compile_fail,E0451
+//! use rosamta_core::layout::Layout;
+//! use rosamta_core::path::HomePath;
+//! let same = HomePath::parse(".local/state/rosamta").unwrap();
+//! let _bad = Layout { source: same.clone(), config: same.clone(), state: same };
+//! ```
+//!
 //! A `WriteLock` cannot be cloned:
 //!
 //! ```compile_fail,E0599
@@ -77,5 +87,7 @@
 //! ```
 #![deny(clippy::expect_used, clippy::unwrap_used)]
 
+pub mod host;
+pub mod layout;
 pub mod path;
 pub mod ports;
