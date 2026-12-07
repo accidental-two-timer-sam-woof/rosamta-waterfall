@@ -29,6 +29,47 @@ impl HomePath {
     pub fn components(&self) -> impl Iterator<Item = &str> {
         self.0.split('/')
     }
+
+    /// The number of components.
+    pub fn depth(&self) -> usize {
+        self.components().count()
+    }
+
+    /// The last component.
+    pub fn file_name(&self) -> &str {
+        self.0.rsplit('/').next().unwrap_or(&self.0)
+    }
+
+    /// The parent directory, or `None` for a path directly under home.
+    pub fn parent(&self) -> Option<HomePath> {
+        self.0
+            .rsplit_once('/')
+            .map(|(parent, _)| Self(parent.to_owned()))
+    }
+
+    /// Appends one component.
+    pub fn join(&self, name: &str) -> Result<HomePath, &'static str> {
+        Self::parse(&format!("{}/{name}", self.0))
+    }
+
+    /// Whether `self` is `other` or lies inside it, comparing whole
+    /// components.
+    pub fn starts_with(&self, other: &HomePath) -> bool {
+        let mut mine = self.components();
+        other.components().all(|c| mine.next() == Some(c))
+    }
+
+    /// The paths from the first component down to `self`, shortest first.
+    pub fn ancestors_and_self(&self) -> Vec<HomePath> {
+        let mut out = Vec::new();
+        let mut end = 0;
+        for comp in self.components() {
+            end += comp.len();
+            out.push(Self(self.0[..end].to_owned()));
+            end += 1;
+        }
+        out
+    }
 }
 
 impl fmt::Display for HomePath {
@@ -200,6 +241,27 @@ mod tests {
         );
         let ok = strip_home_prefix(&abs("/home/bob"), &abs("/home/bob/.config/app.toml")).unwrap();
         assert_eq!(ok.as_str(), ".config/app.toml");
+    }
+
+    #[test]
+    fn home_path_navigation_is_component_wise() {
+        let p = HomePath::parse(".config/app/init.lua").unwrap();
+        assert_eq!(p.file_name(), "init.lua");
+        assert_eq!(p.parent().unwrap().as_str(), ".config/app");
+        assert_eq!(p.depth(), 3);
+        assert!(p.starts_with(&HomePath::parse(".config").unwrap()));
+        assert!(!p.starts_with(&HomePath::parse(".conf").unwrap()));
+        let chain: Vec<_> = p
+            .ancestors_and_self()
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+        assert_eq!(
+            chain,
+            ["~/.config", "~/.config/app", "~/.config/app/init.lua"]
+        );
+        assert!(HomePath::parse("x").unwrap().parent().is_none());
+        assert!(p.join("..").is_err());
     }
 
     #[test]

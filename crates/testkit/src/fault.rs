@@ -2,7 +2,9 @@
 
 use rosamta_core::path::HomePath;
 use rosamta_core::ports::{
-    BindProof, FsError, FsIdentity, FsLockAcquire, FsMutate, FsObserve, InstanceToken, LockGuard,
+    BindProof, Content, DirEntry, FileInspection, FsError, FsIdentity, FsLockAcquire, FsLockProbe,
+    FsMutate, FsObserve, FsOp, HeldDir, InstanceToken, LocationKey, LockGuard, LockProbe,
+    PersistentId, Prepared, TreeListing,
 };
 
 /// Decorator around another adapter. It forwards the inner adapter's
@@ -25,12 +27,38 @@ impl<T: FsIdentity> FsIdentity for FaultFs<'_, T> {
 }
 
 impl<T: FsObserve> FsObserve for FaultFs<'_, T> {
-    fn read_file(&self, at: &HomePath, max_bytes: u64) -> Result<Vec<u8>, FsError> {
-        self.inner.read_file(at, max_bytes)
+    fn inspect(&self, at: &HomePath, content: Content) -> Result<FileInspection, FsError> {
+        self.inner.inspect(at, content)
     }
 
-    fn dir_exists(&self, at: &HomePath) -> bool {
-        self.inner.dir_exists(at)
+    fn list_dir(&self, at: &HomePath) -> Result<Vec<DirEntry>, FsError> {
+        self.inner.list_dir(at)
+    }
+
+    fn location_key(&self, at: &HomePath) -> Result<LocationKey, FsError> {
+        self.inner.location_key(at)
+    }
+
+    fn case_sensitive(&self, dir: &HomePath) -> Result<bool, FsError> {
+        self.inner.case_sensitive(dir)
+    }
+
+    fn list_tree(&self, at: &HomePath) -> Result<TreeListing, FsError> {
+        self.inner.list_tree(at)
+    }
+
+    fn prepare_read<'b>(
+        &'b self,
+        at: &HomePath,
+        max_bytes: u64,
+    ) -> Result<Box<dyn Prepared + 'b>, FsError> {
+        self.inner.prepare_read(at, max_bytes)
+    }
+}
+
+impl<T: FsLockProbe> FsLockProbe for FaultFs<'_, T> {
+    fn probe(&self, state_dir: &HomePath) -> Result<LockProbe, FsError> {
+        self.inner.probe(state_dir)
     }
 }
 
@@ -45,16 +73,42 @@ impl<T: FsMutate> FsMutate for FaultFs<'_, T> {
         self.inner.ensure_private_dir(proof, at)
     }
 
-    fn write_atomic(
+    fn hold_dir<'b>(
+        &'b self,
+        proof: &BindProof<'_>,
+        expect: &rosamta_core::ports::Observation,
+    ) -> Result<Box<dyn HeldDir + 'b>, FsError> {
+        self.inner.hold_dir(proof, expect)
+    }
+
+    fn append_line(
         &self,
         proof: &BindProof<'_>,
-        at: &HomePath,
-        data: &[u8],
+        file: &HomePath,
+        line: &str,
     ) -> Result<(), FsError> {
-        self.inner.write_atomic(proof, at, data)
+        self.inner.append_line(proof, file, line)
+    }
+
+    fn prepare<'b>(
+        &'b self,
+        proof: &BindProof<'_>,
+        op: FsOp<'b>,
+    ) -> Result<Box<dyn Prepared + 'b>, FsError> {
+        self.inner.prepare(proof, op)
     }
 
     fn raw_temp_name(&self, proof: &BindProof<'_>, at: &HomePath) -> HomePath {
         self.inner.raw_temp_name(proof, at)
+    }
+
+    fn remove_temp(
+        &self,
+        proof: &BindProof<'_>,
+        parent: &HomePath,
+        dir_id: &PersistentId,
+        name: &str,
+    ) -> Result<(), FsError> {
+        self.inner.remove_temp(proof, parent, dir_id, name)
     }
 }
