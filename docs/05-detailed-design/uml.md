@@ -204,7 +204,7 @@ classDiagram
 
 ## 4. 詳細類別圖 D2：值的解析、範本與預檢
 
-對應 §4.4–§4.6。`TemplateValues` 只由 `PreflightChecker.check_inputs` 建立，`CompiledTemplate.render` 只接受它，未通過檢查的值因此無法進入範本。`TargetSet`、`ApplyPlan`、`StateLoadResult` 與 `FsObserve` 在 §4.10–§4.12 定義（D5、D6），這裡只畫出依賴。`SourceLoader` 只持有唯讀的 `FsObserve`。`Resolved` 的欄位私有，只由 `ValueResolver` 建立；Profile 層的來源以 `RuleId` 表示，有 `id` 的條件在編輯後仍可辨認。
+對應 §4.4–§4.6。`TemplateValues` 只由 `PreflightChecker.check_inputs` 建立，`CompiledTemplate.render` 只接受它，未通過檢查的值因此無法進入範本。`TargetSet`、`ApplyPlan`、`StateLoadResult` 與 `FsObserve` 在 §4.10–§4.12 定義（D5、D6），這裡只畫出依賴。`SourceLoader` 只持有唯讀的 `FsObserve`。`TemplateEngine` 依 `RenderLimits` 限制渲染的指令數、遞迴深度與輸出大小。`Resolved` 的欄位私有，只由 `ValueResolver` 建立；Profile 層的來源以 `RuleId` 表示，有 `id` 的條件在編輯後仍可辨認。
 
 ```mermaid
 classDiagram
@@ -241,9 +241,14 @@ classDiagram
         Local
     }
     class TemplateEngine {
-        +new() TemplateEngine
+        +new(limits) TemplateEngine
         +compile(text, diags) Checked~CompiledTemplate~
         +global_names()$ str[]
+    }
+    class RenderLimits {
+        +fuel u64
+        +recursion_limit usize
+        +max_output_bytes u64
     }
     class SourceLoader {
         +load(output, diags) Checked~LoadedSource~
@@ -299,6 +304,7 @@ classDiagram
     ValueSource --> Layer
     ValueSource *-- "0..1" RuleId
     SourceLoader --> TemplateEngine
+    TemplateEngine *-- RenderLimits
     SourceLoader ..> FsObserve : 讀取來源
     SourceLoader ..> LoadedSource : 產生
     LoadedSource --> CompiledTemplate
@@ -491,8 +497,8 @@ classDiagram
         +location_key(at) Result~LocationKey~
         +case_sensitive(dir) Result~bool~
         +list_tree(at) Result~TreeListing~
-        +prepare_read(at) Result~Prepared~
-        +read_file(at) Result~bytes, Observation~
+        +prepare_read(at, max_bytes) Result~Prepared~
+        +read_file(at, max_bytes) Result~bytes, Observation~
     }
     class FsLockProbe {
         <<interface>>
@@ -690,7 +696,7 @@ classDiagram
 
 ## 8. 詳細類別圖 D6：規劃、執行與回復
 
-對應 §4.12–§4.15，細化 03 的 C3 與 C4 的套用部分。`DesiredContent` 只由 `Planner` 建立，`ApprovedPlan` 只由 `ApplyService` 在預檢與模式檢查通過後建立；`Executor` 只接收 `ApprovedPlan`，只寫入 `DesiredContent` 的位元組。`Planner` 只持有 `FsObserve`；`Executor` 以 `WriteLock::bind` 取得 `BoundFs`，交給 `RecoveryManager` 與 `StateStore`。`RecoveryManager::temp_name` 委派給它持有的 `TempJournal`，`StagedTemp` 只由 `TempJournal` 發行。`ApplyPlan` 不公開規劃時的 `LoadedState`，`Executor` 經由 `ApprovedPlan::state_base`（`pub(crate)`，圖中以 `~` 表示）取得。`ApplyOutcome` 的七個值與 exit code 的對應都在 core（§9.7）。
+對應 §4.12–§4.15，細化 03 的 C3 與 C4 的套用部分。`DesiredContent` 只由 `Planner` 建立，`ApprovedPlan` 只由 `ApplyService` 在預檢與模式檢查通過後建立；`Executor` 只接收 `ApprovedPlan`，只寫入 `DesiredContent` 的位元組。`Planner` 只持有 `FsObserve`；`Executor` 以 `WriteLock::bind` 取得 `BoundFs`，交給 `RecoveryManager` 與 `StateStore`。`RecoveryManager::temp_name` 委派給它持有的 `TempJournal`，`StagedTemp` 只由 `TempJournal` 發行。`ApplyPlan` 不公開規劃時的 `LoadedState`，`Executor` 經由 `ApprovedPlan::state_base`（`pub(crate)`，圖中以 `~` 表示）取得。`ApplyOutcome` 的七個值與 exit code 的對應都在 core（§9.7）。`Planner::plan` 逐項累計 `PlanBudget`，超過時停止渲染與讀取。
 
 ```mermaid
 classDiagram
@@ -711,7 +717,10 @@ classDiagram
     }
     class Planner {
         +targets(config, enabled) TargetSet
-        +plan(input, diags) Checked~ApplyPlan~
+        +plan(input, budget, diags) Checked~ApplyPlan~
+    }
+    class PlanBudget {
+        +max_total_bytes u64
     }
     class TargetSet {
         +entries Vec~TargetEntry~
@@ -721,6 +730,7 @@ classDiagram
         +items() PlanItem[]
         +drift_conflicts() Iterator
         +strict_blocked() bool
+        +total_desired_bytes() u64
     }
     class ApprovedPlan {
         ~state_base() LoadedState
@@ -834,6 +844,7 @@ classDiagram
     Planner ..> ApplyPlan : 產生
     Planner ..> DesiredContent : 建立
     Planner ..> FsObserve : 只讀
+    Planner ..> PlanBudget : 逐項累計
     ApplyService ..> FsMutate : 持有
     PreflightChecker ..> TargetSet
     PreflightChecker ..> ApplyPlan

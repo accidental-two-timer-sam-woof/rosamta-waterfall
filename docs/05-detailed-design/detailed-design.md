@@ -127,6 +127,7 @@ Askama 等在編譯期處理範本的引擎無法載入使用者的範本，不�
 - 未定義的值採 `Strict`：輸出、迭代、屬性存取或條件判斷遇到未定義的值都會失敗。選填欄位沒有值時，以 `none` 傳入範本，不視為未定義；範本以 `is not none` 判斷是否輸出該設定（DATA-004）；`Environment::empty()` 不含任何內建測試，`none` 測試須另外註冊。這樣「未定義」只代表引用了不存在的欄位。
 - 保留範本結尾的換行（`keep_trailing_newline`）。MiniJinja 預設會去掉這個換行，輸出就會和範本作者寫的內容不同。
 - 範本只能透過 rosamta 提供的 loader 載入其他範本，loader 負責來源目錄的邊界檢查（04 §3.1）。
+- 啟用 MiniJinja 的 `fuel` feature，限制每次渲染執行的指令數，並設定遞迴深度的上限；渲染結果寫入 16 MiB 上限的 `LimitedWriter`。範本是使用者或 AI 助理寫的，寫錯的無窮迴圈或不斷變長的字串，不應讓預覽超過 USE-001 的時間，或耗盡記憶體（§4.5）。
 
 欄位引用規則：渲染與查詢共用 `undeclared_variables(true)` 的結果。`theme.foreground` 這類路徑記為對該欄位的引用；只出現模組名稱時（例如 `theme[key]` 或 `theme['cursor']`），記為引用整個模組。這種保守的做法可能多列，但不會漏列（FR-QRY-004）。已註冊的函式名稱與主機資訊的變數不算欄位引用。預檢也用這份結果比對模組的欄位宣告，在渲染前找出拼錯的欄位，包括不會執行到的分支。
 
@@ -759,8 +760,15 @@ C2 的 `Resolved` 同時包含值與來源。這裡另保留被較高層級取�
 ```rust
 pub struct TemplateEngine { /* MiniJinja 的 Environment */ }
 
+/// 渲染的資源上限（§2.3）。Default 為下列常數。
+pub struct RenderLimits {
+    pub fuel: u64,              // 每次渲染可執行的指令數，預設 10_000_000
+    pub recursion_limit: usize, // macro 呼叫與巢狀區塊的深度，預設 100
+    pub max_output_bytes: u64,  // 每個輸出的渲染結果，預設 16 MiB
+}
+
 impl TemplateEngine {
-    pub fn new() -> Self;
+    pub fn new(limits: RenderLimits) -> Self;
     pub fn compile(&self, text: TemplateText, diags: &mut Diagnostics) -> Checked<CompiledTemplate>;
     /// 範本的全域名稱：host 與註冊的函式（§5.5 的模組名稱限制）。
     pub fn global_names() -> &'static [&'static str];
@@ -820,7 +828,8 @@ pub enum LoadedSource {
 - `TemplateEngine::new` 從 `Environment::empty()` 開始，未定義的值為 `Strict`，不做 HTML 跳脫，保留結尾換行，只註冊下表的名稱（§2.3）。
 - 渲染的變數：每個模組一個同名變數，值是它的欄位；另有 `host`。選填欄位沒有值時是 `none`（DATA-004）。
 - `render` 的結果是渲染出的 UTF-8 位元組，不做其他轉換。原樣複製的 `bytes` 是來源檔的位元組（FR-TPL-006）。
-- 範本與原樣複製的來源都從來源目錄的 handle 走訪讀取（§6.1）；`builtin:` 範本取自 `BuiltinTemplate::text`，不讀檔案。
+- `render` 以 `limits.fuel` 與 `limits.recursion_limit` 設定 MiniJinja，結果寫入 `LimitedWriter`：寫入超過 `max_output_bytes` 時立刻失敗，不再繼續渲染。fuel 用完回報 `template.fuel-exhausted`，輸出超過上限回報 `template.output-too-large`，兩者都附範本路徑與 MiniJinja 停下時的行號；超過遞迴深度為 `template.render`。三種錯誤都只影響該輸出，`plan` 回傳 `Err`（§4.12）。
+- 範本與原樣複製的來源都從來源目錄的 handle 走訪讀取（§6.1），以 `FsObserve::read_file` 指定大小上限：範本 4 MiB（`MAX_TEMPLATE_BYTES`），原樣複製 16 MiB（`MAX_VERBATIM_BYTES`）。超過時回報 `template.read-failed`，附上限與檔案大小，不讀入內容。`builtin:` 範本取自 `BuiltinTemplate::text`，不讀檔案。
 - 引用依 §2.3 從 `undeclared_variables(true)` 取得：去掉全域名稱後，第一段是模組；有第二段時記為欄位引用，更深的部分（例如 `shellrc.env.EDITOR` 的 `EDITOR`）不再細分；只有第一段時記為整個模組。
 
 範本可用的名稱。這是範本語言的公開介面，同一個 major 版本內只增不減，每一個都有回歸測試（MNT-001）：
@@ -863,15 +872,17 @@ loader 在渲染時才被呼叫，所以本次沒有執行到的分支中的 `in
 
 | 代碼 | 情況 |
 | --- | --- |
-| `template.read-failed` | 讀取來源失敗、來源不是一般檔案，或路徑中有連結（§6.1、A9） |
+| `template.read-failed` | 讀取來源失敗、來源不是一般檔案、超過大小上限，或路徑中有連結（§6.1、A9） |
 | `template.not-utf8` | 範本不是 UTF-8。原樣複製沒有這項限制 |
 | `template.meta` | 中繼資料的 TOML 有錯，行號對應範本的實際行 |
 | `template.syntax` | 範本語法錯誤 |
-| `template.render` | 渲染時的錯誤，例如未定義的值、`rgb` 收到不是色碼的字串 |
+| `template.render` | 渲染時的錯誤，例如未定義的值、`rgb` 收到不是色碼的字串、超過遞迴深度 |
+| `template.fuel-exhausted` | 渲染執行的指令數超過 `RenderLimits::fuel`，多半是沒有結束條件的迴圈 |
+| `template.output-too-large` | 渲染結果超過 `RenderLimits::max_output_bytes`（16 MiB） |
 | `template.include` | 使用了 `include`、`import`、`from` 或 `extends` |
 | `template.unknown-reference` | 引用了不存在的模組、欄位或 `host` 屬性（由 `PreflightChecker` 依 `unknown_references` 回報） |
 
-**隱藏的設計決定**：範本引擎是 MiniJinja 與它的設定；引用的取得方式與路徑的切法；錯誤位置的補充方式；`include` 的處理。換掉範本引擎時，只要保留上表的名稱與語法，其他 module 不受影響。
+**隱藏的設計決定**：範本引擎是 MiniJinja 與它的設定，包括 fuel 與遞迴深度如何對應到 MiniJinja 的 API；引用的取得方式與路徑的切法；錯誤位置的補充方式；`include` 的處理。換掉範本引擎時，只要保留上表的名稱與語法，其他 module 不受影響。
 
 ### 4.6 PreflightChecker
 
@@ -928,6 +939,7 @@ impl PreflightChecker {
 | 目標 | 走訪目標的上層目錄失敗，例如權限不足（§4.12） | FR-PLN-007 | `preflight.target-path` |
 | 計畫 | 必須操作的目標或來源的類型不受支援，包括目標的某一層上層不是目錄（04 §3.1、§4.12） | FR-PLN-007、DC-003 | `preflight.unsupported-type` |
 | 計畫 | 要接管的連結與狀態目錄不在同一個檔案系統（§6.5） | SEC-002 | `preflight.backup-device` |
+| 計畫 | 整批的期望內容與預覽保留的目前內容超過 `PlanBudget`（256 MiB），列出最大的幾個輸出。由 `Planner::plan` 逐項累計時回報（§4.12） | USE-001 | `plan.budget-exceeded` |
 | 計畫 | `--overwrite`、`--accept`、`--delete-modified` 指定的路徑不在計畫中（錯誤），或不是 drift 衝突、已修改的舊輸出（警告）。由 `Planner::plan` 比對時回報（§4.12） | FR-DRF-005、FR-DRF-006、FR-DRF-014 | `choices.unknown-target`、`choices.no-conflict` |
 
 嚴格模式的 drift 衝突不屬於預檢，由 `ApplyService` 的模式檢查處理（04 §2、§4.15）。
@@ -1193,7 +1205,8 @@ pub enum EntryState {
 }
 
 pub struct FileInspection { pub observation: Observation, pub content: Option<Vec<u8>> }
-pub enum Content { Keep, Discard } // 一般檔案的內容是否保留在結果中
+/// 一般檔案的內容是否保留在結果中。Keep 時檔案超過 max_bytes 以 FsErrorKind::TooLarge 失敗，不讀入內容。
+pub enum Content { Keep { max_bytes: u64 }, Discard }
 
 pub struct DirEntry { pub name: String, pub kind: EntryKind }
 
@@ -1241,9 +1254,10 @@ pub trait FsObserve {
     fn list_tree(&self, at: &HomePath) -> Result<TreeListing, FsError>;
     /// 讀取一般檔案的綁定版本：prepare 走訪並核對類型，execute 經由持有的 handle 開檔讀取，
     /// confirm 重新走訪（§6.3）。其他類型以 FsErrorKind::NotRegular 失敗。
-    fn prepare_read<'a>(&'a self, at: &HomePath) -> Result<Box<dyn Prepared + 'a>, FsError>;
+    /// 檔案超過 max_bytes 時，execute 以 FsErrorKind::TooLarge 失敗，不讀入內容。
+    fn prepare_read<'a>(&'a self, at: &HomePath, max_bytes: u64) -> Result<Box<dyn Prepared + 'a>, FsError>;
     /// prepare_read 的三次呼叫連續執行，中間沒有同步點。
-    fn read_file(&self, at: &HomePath) -> Result<(Vec<u8>, Observation), FsError> { /* … */ }
+    fn read_file(&self, at: &HomePath, max_bytes: u64) -> Result<(Vec<u8>, Observation), FsError> { /* … */ }
 }
 
 /// 不寫入的指令探測鎖定的狀態（§6.7）。不建立狀態目錄，也不建立鎖定檔。
@@ -1358,7 +1372,8 @@ pub struct SecurityInfo { /* Linux 與 macOS 的權限位元，或 Windows 的 D
 **後置條件**：
 
 - 走訪、開檔與各操作的系統呼叫依 §6.1、§6.3、§6.4 與 §6.8，只依賴 §7 的假設。
-- `inspect` 不開啟非一般檔案（04 §3.1、A18）；一般檔案以 `O_NOFOLLOW | O_NONBLOCK` 開啟後，以 handle 核對類型再讀取（ASM-21）。`Content::Discard` 時只計算 SHA-256。
+- `inspect` 不開啟非一般檔案（04 §3.1、A18）；一般檔案以 `O_NOFOLLOW | O_NONBLOCK` 開啟後，以 handle 核對類型再讀取（ASM-21）。`Content::Discard` 時以固定大小的緩衝區只計算 SHA-256，不受大小限制。
+- 讀入記憶體的讀取都有上限：`read_file`、`prepare_read` 與 `Content::Keep` 開檔後先以 handle 取得大小，超過上限就回傳 `TooLarge`；讀取中檔案變大時，讀到上限加 1 個位元組即停止並回傳 `TooLarge`。呼叫端使用的上限：設定檔（manifest、模組、Profile、本機設定）與範本 4 MiB，原樣複製的來源、`add` 納入的檔案與狀態檔 16 MiB，預覽保留的目前內容為 `PlanBudget` 剩下的額度（§4.12）。
 - `prepare` 的核對不符時回傳 `Stale`，不執行任何系統呼叫。`execute` 失敗時，平台已撤回的部分不留下效果，例如交換後發現版本不符而換回原位；`FsError::applied` 說明操作是否已生效。
 - `confirm` 發現路徑不再通往持有的目錄時，經由 handle 復原，回傳 `Stale` 並標明已復原（ASM-06）。發現目標不是預期的結果時，不再動它。
 - `RemoveTree` 由深到淺刪除，每個項目刪除前經由持有的上層 handle 核對類型與身分仍是 `listing` 中的。不符或清單以外的項目不刪除，它的上層目錄因此不是空的，也保留下來，相對路徑列在 `kept`。
@@ -1384,6 +1399,7 @@ pub enum FsErrorKind {
     NoSpace,
     CrossDevice,            // hard link 無法跨檔案系統
     Unsupported,            // 例如檔案系統不支援交換時，連 renameat 也失敗
+    TooLarge { limit: u64, size: u64 }, // 讀取的檔案超過呼叫端指定的上限
     Io,
 }
 
@@ -1544,8 +1560,12 @@ impl<'a> Planner<'a> {
     pub fn new(fs: &'a dyn FsObserve, host: &'a HostContext, layout: &'a Layout) -> Self;
     /// 不需要渲染的目標集合，給 PreflightChecker::check_targets（§4.6）。
     pub fn targets(&self, config: &EffectiveConfig, enabled: &EnabledOutputs) -> TargetSet;
-    pub fn plan(&self, input: &PlanInput, diags: &mut Diagnostics) -> Checked<ApplyPlan>;
+    /// 逐項累計 budget，超過時立刻停止渲染與讀取。
+    pub fn plan(&self, input: &PlanInput, budget: &PlanBudget, diags: &mut Diagnostics) -> Checked<ApplyPlan>;
 }
+
+/// 一次計畫保留在記憶體中的位元組上限：期望內容與預覽保留的目前內容。
+pub struct PlanBudget { pub max_total_bytes: u64 }   // Default 為 256 MiB
 
 pub struct TargetSet { pub entries: Vec<TargetEntry>, pub reserved: Vec<(Reserved, LocationKey)> }
 pub struct TargetEntry {
@@ -1585,6 +1605,7 @@ impl ApplyPlan {
     pub fn items(&self) -> &[PlanItem];                       // 依執行順序，也是預覽列出的順序
     pub fn drift_conflicts(&self) -> impl Iterator<Item = &PlanItem>;
     pub fn strict_blocked(&self) -> bool;                     // 嚴格模式且有 drift 衝突（FR-DRF-009）
+    pub fn total_desired_bytes(&self) -> u64;                 // 計入 PlanBudget 的位元組
     // 不公開規劃時的 LoadedState；Executor 經由 ApprovedPlan::state_base 取得（§4.14）
 }
 
@@ -1653,7 +1674,8 @@ C3 的 `action`、`disposition` 在本節以 enum 表示，保留原因隨 `Reta
 
 - `targets`：每個啟用、在 manifest 中、有目前平台 `target` 且能展開的輸出一項。無法展開的不列入，由 `check_inputs` 回報。`key` 經由 `FsObserve::location_key` 取得；上層目錄是連結時為 `LinkInPath`，`check_targets` 回報 `preflight.linked-parent`，其他走訪錯誤回報 `preflight.target-path`。保留位置來自 `Layout::reserved`。
 - 期望內容：範本以 `render` 渲染，原樣複製使用 `LoadedSource::Verbatim` 的位元組。`metadata().mode` 只在輸出宣告了權限，而且平台是 Linux 或 macOS 時有值（§5.10）。渲染錯誤記在 `diags`，該輸出不進入計畫，`plan` 回傳 `Err`。
-- 觀測：每個啟用輸出的目標與每筆紀錄的目標各觀測一次（`inspect`）。`keep_current` 為 `false` 時不保留內容，只計算 SHA-256。
+- 觀測：每個啟用輸出的目標與每筆紀錄的目標各觀測一次（`inspect`）。`keep_current` 為 `false` 時不保留內容，只計算 SHA-256；為 `true` 時以 `Content::Keep` 讀取，`max_bytes` 是 `budget` 剩下的額度。
+- 記憶體預算：每渲染一個期望內容、每讀入一個目前內容，就把位元組數加到累計值。累計值超過 `budget.max_total_bytes` 時，立刻停止渲染與讀取後續的項目，回報錯誤 `plan.budget-exceeded`，列出累計值與最大的幾個輸出，`plan` 回傳 `Err`。上限檢查在配置記憶體之前：`Content::Keep` 以剩下的額度為上限，渲染結果另有 16 MiB 的上限（§4.5），因此超過時最多多用一個輸出的記憶體。500 個輸出各數 MB 時也不會一次配置數 GB。
 - 紀錄的比對：每筆紀錄的 `target` 轉成位置鍵（§6.2），與啟用輸出的位置鍵比較；`Same` 的紀錄是該輸出的紀錄，**不論名稱是否相同**。輸出改名而目標不變時，紀錄沿用，不清除後重建；名稱的更新見下面的 `Rename`。比對後，依 §5.11 的「紀錄位置確認」檢查父目錄的 `PersistentId`。位置鍵相同的紀錄超過一筆時，全部視為位置無法確認。
 - 啟用的輸出依 §5.11 決定 `action`、`disposition` 與 `record`：
   - 有紀錄而且位置確認、目標是一般檔案時，依 §5.11 的五列。第 5 列的 drift 衝突依 `choices` 決定 `Resolve(Overwrite)`、`Resolve(Accept)` 或 `Retain(DriftConflict)`。
@@ -1676,7 +1698,7 @@ C3 的 `action`、`disposition` 在本節以 enum 表示，保留原因隨 `Reta
 - 順序：先列清除項目，再列啟用輸出，各自依 `target` 排序。清除在前，舊輸出刪除後空出的路徑才能給新輸出使用。新目標的某一層上層是本批要刪除的舊輸出時，該項目的觀測改為「從那一層起不存在」；上層是其他非目錄的項目（`blocker`）時，`check_plan` 回報 `preflight.unsupported-type`。
 - `Planner` 只持有 `FsObserve`，編譯期就無法寫入（FR-PLN-004）。
 
-**錯誤**：`template.render`（§4.5）；`apply.choice-conflict`、`choices.unknown-target`、`choices.no-conflict`（警告）；觀測時的讀取失敗為 `plan.inspect-failed`，附路徑與作業系統的錯誤。
+**錯誤**：`template.render`、`template.fuel-exhausted`、`template.output-too-large`（§4.5）；`plan.budget-exceeded`；`apply.choice-conflict`、`choices.unknown-target`、`choices.no-conflict`（警告）；觀測時的讀取失敗為 `plan.inspect-failed`，附路徑與作業系統的錯誤。
 
 **隱藏的設計決定**：紀錄與目標的比對方式；項目的順序；`Choices` 的優先順序；期望內容保存在記憶體中。
 
@@ -1934,7 +1956,7 @@ C4 的 `preview` 與 `apply` 分開，只有套用要求 `&WriteLock`。`ApplySe
 4. 對 manifest 中每個啟用的輸出呼叫 `SourceLoader::load`。
 5. `Planner::targets`。
 6. `check_inputs` 與 `check_targets` 都執行（§4.6）。`config.is_complete()` 為 `false`、或任一階段失敗時，到此結束，回傳 `Err`。
-7. `Planner::plan`，再 `check_plan`。
+7. `Planner::plan`（`PlanBudget::default()`），再 `check_plan`。
 8. 模式檢查：`plan.strict_blocked()` 時，對每個 drift 衝突回報錯誤 `apply.strict-conflict`，附輸出名稱與目標路徑（03 §12「嚴格模式與 exit code」）。
 
 `preview` 在第 7 步後回傳計畫；第 8 步只在套用時阻擋，預覽照常回傳計畫，並在計畫中標出嚴格模式將不寫入任何輸出（FR-DRF-003）。`apply` 與 `apply_with_layout` 在第 8 步通過後到達 `AfterPreflight`，建立 `ApprovedPlan`，交給 `Executor::execute`，回傳它的回報。
@@ -3117,6 +3139,7 @@ update     ~/.ssh/config              ssh-config proceed  mode 0644 -> 0600
 
 - 內容差異是 unified diff（IF-003），前後各 3 行的上下文。檔名相對於 home，加上 `a/`、`b/`，建立與刪除的一方是 `/dev/null`。含空白、引號或反斜線的標頭路徑以 Git 的 C 字串規則引號表示，讓 `patch` 能辨認完整檔名。擷取未上色的 unified diff 區段後，在 home 以 GNU `patch --binary -p1` 套用；`--binary` 可保留 CRLF。檔案結尾沒有換行時輸出 `\ No newline at end of file`，`patch` 的結果才會逐位元組相同。
 - 任一方不是 UTF-8 或含 NUL 字元時，只輸出 `Binary files a/<路徑> and b/<路徑> differ`。
+- 差異以 `similar` 計算，每個檔案設定 2 秒的逾時（`TextDiff::configure().timeout(Duration::from_secs(2))`）；任一方超過 16 MiB 時不計算。兩種情況都不輸出差異，改為一行 `diff skipped (timeout): <路徑>` 或 `diff skipped (too-large): <路徑>`，JSON 的 `diff_skipped` 為 `"timeout"` 或 `"too-large"`（§9.6）。差異很大的兩個大檔，`similar` 的計算時間會隨差異的大小增加，可能超過 USE-001 的 10 秒；設定檔通常遠小於這個上限。
 - 權限的改變寫在項目的那一行（`mode 0644 -> 0600`），不寫進差異：`patch` 不處理權限。只有權限不同的項目沒有內容差異。
 - 保留的項目也輸出差異，表示指定覆寫或接管時會寫入的內容。
 - 差異中的檔案內容原樣輸出，不做跳脫，`patch` 才能重現。IF-009 約束的是 rosamta 自己加上的控制字元（§9.5）。
@@ -3178,6 +3201,8 @@ error[preflight.collision]: outputs "nvim" and "nvim-work" have the same target 
 | `lock.failed` | 狀態目錄或鎖定檔的路徑、作業系統的錯誤 | — |
 | `lock.apply-in-progress` | 鎖定檔的路徑；說明另一個 rosamta 程序正在寫入，`txn/` 中的批次目錄可能屬於它 | 等該程序結束後再執行 |
 | `plan.inspect-failed` | 目標路徑、作業系統的錯誤 | — |
+| `plan.budget-exceeded` | 累計的位元組數、上限與最大的幾個輸出 | 停用不需要的大型輸出，或改用 `status` 不保留目前內容 |
+| `template.fuel-exhausted`、`template.output-too-large` | 範本路徑、行號與上限 | 檢查迴圈的結束條件與輸出的大小 |
 | `apply.strict-conflict` | 輸出名稱與目標路徑 | 以預設模式套用，或以 `--overwrite`、`--accept` 指定處理後再以嚴格模式套用 |
 | `apply.choice-conflict` | 選項與路徑 | 以 `rosamta status` 查看 drift 衝突的路徑 |
 | `choices.unknown-target` | 選項與路徑；說明計畫中沒有這個目標 | 檢查路徑是否打錯，以 `rosamta status` 查看計畫的目標 |
@@ -3219,7 +3244,7 @@ error[preflight.collision]: outputs "nvim" and "nvim-work" have the same target 
 
 | 子指令 | `result` 的欄位 |
 | --- | --- |
-| `diff`、`status` | `strict`、`blocked`（`strict_blocked()`）、`items`。每個項目：`output`、`target`、`origin`（`enabled` 或 `cleanup`）、`action`、`disposition`、`reason`、`entry_kind`、`drift`、`mode`（`{"from", "to"}`，權限不變時為 `null`）；`diff` 另有 `diff`（unified diff 的文字）與 `binary` |
+| `diff`、`status` | `strict`、`blocked`（`strict_blocked()`）、`items`。每個項目：`output`、`target`、`origin`（`enabled` 或 `cleanup`）、`action`、`disposition`、`reason`、`entry_kind`、`drift`、`mode`（`{"from", "to"}`，權限不變時為 `null`）；`diff` 另有 `diff`（unified diff 的文字）、`binary` 與 `diff_skipped`（`"timeout"`、`"too-large"`，有差異時為 `null`；不為 `null` 時 `diff` 也是 `null`） |
 | `apply` | `batch`、`outcome`、`items`、`failure`、`recovery`。每個項目：`output`、`target`、`action`、`status`、`reason`、`entry_kind`、`backup`。`failure` 為 `{"code", "item", "path", "message", "os_error"}`；`recovery` 為 `{"state", "failures"}`，每個失敗為 `{"path", "reason", "backup"}` |
 | `list` | `outputs`。每個輸出：`name`、`kind`、`enabled`、`enabled_by`（位置的清單）、`target`（`{"path"}`，或無法取得時 `{"unavailable"}` 附原因）、`source`（`{"template"}`、`{"builtin_template"}` 或 `{"copy"}`）、`ownership`、`permissions`、`takeover` |
 | `query refs` | `outputs`、`undetermined`，每個為 `{"name", "target", "enabled"}` |
@@ -3434,6 +3459,7 @@ core 另外啟用 `clippy::unwrap_used` 與 `clippy::expect_used`（§11.1）。
 | D10 | 管理與初始化寫入來源目錄時，暫存檔沒有登記，中止後留在使用者的 git 工作樹中，`clean_stale` 只能以名稱掃描狀態目錄與設定目錄；暫存檔名稱也可以不經 journal 取得 | 資訊隱藏、conceptual integrity | 新增第 2 層的 `TempJournal`，作為 `StagedTemp` 唯一的發行者，套用、管理與初始化共用；journal 每行有 `dir_id`、嚴格的名稱與 CRC32。拒絕在 `clean_stale` 重做 `forget` 等高層操作：那會讓第 2 層依賴 `docedit` 與 `manage`，也讓 `apply` 修改來源目錄；中斷的停止管理改由 §4.12 的 `forget_pending` 列保留目標（§4.8、§4.11–§4.13、§6.5；SDS W-4） |
 | D11 | `Layout`、`Resolved` 的欄位公開，其他 module 能以 struct literal 建立未檢查的值；欄位查詢以陣列索引表示 Profile 條件，插入條件後索引全變；`ApplyPlan::state()` 把內部的 `LoadedState` 交給 CLI；三值的 `ApplyOutcome` 混合了不同的失敗，exit code 的對應寫在執行檔；指定處理方式的路徑打錯時只有警告 | 封裝、Demeter、conceptual integrity | 欄位改為私有；Profile 規則新增可選的 `id` 並檢查重複，`ValueSource::rule` 改為 `RuleId`；移除 `ApplyPlan::state()`，改由 `ApprovedPlan::state_base()`（`pub(crate)`）提供；`ApplyOutcome` 改為七個值並由 core 提供 `exit_code()`；分開 `choices.unknown-target`（錯誤）與 `choices.no-conflict`（警告）（§4.3、§4.4、§4.12、§4.14、§5.7、§9.6、§9.7；SDS W-5） |
 | D12 | 遠端位址以字串原樣交給 git：`https://<權杖>@host` 會把權杖寫進 `.git/config` 與診斷，以 `-` 開頭的 SSH 使用者名稱會被當成選項；git 子程序繼承全部環境變數，`GIT_DIR`、`GIT_SSH_COMMAND` 可改變它的行為；clone 時會執行遠端 `.gitattributes` 指定的 filter 程式 | 封裝、最小權限 | 新增 `ports` 的 `RepoUrl`，`GitClient` 只接收它；git 子程序先清除環境變數，再依平台的大小寫規則放回白名單；clone 改為 `--no-checkout`、寫入 `info/attributes`、`checkout` 三步（§4.16、§6.3；SDS W-6） |
+| D13 | 渲染、讀檔與差異都沒有上限：沒有結束條件的範本會讓預覽停不下來，數百個大檔的期望內容與目前內容同時留在記憶體中，兩個差異很大的大檔讓 diff 計算超過 USE-001 的時間 | 資源界限 | 範本啟用 fuel、遞迴深度與 16 MiB 的 `LimitedWriter`；`read_file` 與 `Content::Keep` 要求上限；`Planner::plan` 逐項累計 256 MiB 的 `PlanBudget`；diff 每個檔案 2 秒逾時，JSON 以 `diff_skipped` 表示（§2.3、§4.5、§4.6、§4.10、§4.12、§9.4；SDS W-7） |
 
 接受、不修改的問題：
 
