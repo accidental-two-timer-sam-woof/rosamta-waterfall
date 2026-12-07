@@ -2679,7 +2679,7 @@ Windows 的目錄 handle 擋下了改名（ASM-08），步驟 4 是多一層保�
 
 取代與刪除都先把舊檔移到另一個名稱、確認無誤後才放手：被換入的檔案、特殊檔案，或在最後一次核對後對原檔的就地修改，都會在交換或移開後被發現，並移回原位保留（A18、A19）。建立不覆蓋，所以最後一次確認位置為空之後才出現的檔案也會保留（A15）。
 
-**剩下的空窗**：Windows 的取代改用 `FileRenameInfoEx` 後，核對的 handle 持有到改名完成，沒有空窗；退回 `MoveFileExW` 時，在關閉 handle 到 `MoveFileExW` 之間仍有空窗；Linux 與 macOS 的檔案系統不支援交換時（`EINVAL` 或 `ENOTSUP`），改用 `renameat` 直接取代，在最後一次核對與 `renameat` 之間也有空窗（ASM-07）。空窗內被換入的檔案或對原檔的修改會被取代掉，事後也無法發現。這段空窗只有一次系統呼叫的長度，位於同一個 `Prepared::execute` 呼叫內部，§8 的同步點都在它之外。
+**剩下的空窗**：Windows 的取代改用 `FileRenameInfoEx` 後，核對的 handle 不含 `FILE_SHARE_WRITE`，持有到改名完成，其他程序無法對已核對的原檔就地寫入。但這個 handle 必須含 `FILE_SHARE_DELETE`，`FILE_RENAME_FLAG_POSIX_SEMANTICS` 才能取代仍開著的目標，所以其他有權限的程序在改名完成前，仍可把目標名稱改走，或換入另一個檔案；`FileRenameInfoEx` 依名稱取代，被取代的就是換入的檔案。改名換檔的空窗因此仍然存在（ASM-24）。退回 `MoveFileExW` 時，在關閉 handle 到 `MoveFileExW` 之間，就地寫入與改名換檔兩種空窗都有；Linux 與 macOS 的檔案系統不支援交換時（`EINVAL` 或 `ENOTSUP`），改用 `renameat` 直接取代，在最後一次核對與 `renameat` 之間也有空窗（ASM-07）。空窗內被換入的檔案或對原檔的修改會被取代掉，事後也無法發現。這段空窗只有一次系統呼叫的長度，位於同一個 `Prepared::execute` 呼叫內部，§8 的同步點都在它之外。
 
 **管理與初始化的寫入**（04 §3.3 末段、A7、A12）沿用同一套操作：
 
@@ -2842,7 +2842,7 @@ Windows 的開發人員模式以登錄值 `AllowDevelopmentWithoutDevLicense` �
 | ASM-01 | Linux 與 macOS 上，同一目錄內的 `rename` 以一次操作取代目標；程序在任何時間點被終止，目標都是完整的舊檔或新檔 | POSIX `rename`：取代期間名稱為 new 的目錄項目持續可見，且指向原本的 new 或 old | 只涵蓋程序終止，不涵蓋斷電與系統當機。macOS 的 `fsync` 不要求磁碟清空快取（須用 `F_FULLFSYNC`），REL-001、REL-002 也只要求程序終止的情境 | 通過。P2 在 Linux、macOS 各終止 100 次，輸出 1 MiB 與狀態檔 4 KiB 都沒有損毀或消失 |
 | ASM-02 | Windows 上，`MoveFileExW(MOVEFILE_REPLACE_EXISTING \| MOVEFILE_WRITE_THROUGH)` 以一次操作取代目標 | `MoveFileExW` 文件說明會取代既有檔案，`MOVEFILE_WRITE_THROUGH` 等到移動寫入磁碟才返回；文件沒有說明是否為原子操作 | 依 pilot 在本機 NTFS 的結果。取代後的檔案使用暫存檔的安全描述元，也就是目錄繼承的 ACL，不保留原檔的 ACL。`ReplaceFileW` 會保留原檔屬性，但程序被終止後目標可能消失，不採用 | 有條件。兩個 Windows job 各終止 100 次，沒有損毀或消失。同一 run 中，`ReplaceFileW` 在兩個 job 共有 7 次目標消失 |
 | ASM-03 | Linux 與 macOS 上，以 `O_CREAT \| O_EXCL` 和模式 `0600` 建立的暫存檔，建立當下就不允許其他帳號存取 | POSIX `open`：新檔的權限位元取自 mode 參數，再由 umask 移除位元 | umask 只會移除權限，不會增加，所以權限不會比 `0600` 寬。Windows 的暫存檔沿用目錄繼承的 ACL，保護方式在 §6 定義，以 06 的 A13 驗證 | 通過。P2 在 Linux、macOS 留下的暫存檔與替換後的目標都是 `0600` |
-| ASM-24 | Windows 10 1709 以上的 NTFS 磁碟區，以暫存檔的 handle 設定 `FileRenameInfoEx`、`RootDirectory` 為持有的父目錄 handle 時，改名相對於該目錄進行；加上 `FILE_RENAME_FLAG_REPLACE_IF_EXISTS \| FILE_RENAME_FLAG_POSIX_SEMANTICS` 時，即使目標仍被以 `FILE_SHARE_DELETE` 開啟，也以一次操作取代目標；不加 `REPLACE_IF_EXISTS` 時，目標已存在就失敗 | `FILE_RENAME_INFORMATION` 文件：`RootDirectory` 指定相對的目錄；`FILE_RENAME_FLAG_POSIX_SEMANTICS` 讓已開啟的目標也能被取代 | 只用於 §6.3 的建立與取代。FAT32、exFAT 等不支援的磁碟區，以及較舊的 Windows，回傳錯誤後退回 `MoveFileExW`（ASM-02、ASM-16）；退回時恢復關閉 handle 到取代之間的空窗。三平台的退回組合：Linux 為 `renameat2` → `renameat`，macOS 為 `renameatx_np` → `renameat`（ASM-17），Windows 為 `FileRenameInfoEx` → `MoveFileExW` | 待驗證。補進 pilot P2：NTFS 上建立與取代各終止 100 次，以及持有 `FILE_SHARE_DELETE` 的 handle 時取代成功；exFAT 上確認回傳錯誤並退回 |
+| ASM-24 | Windows 10 1709 以上的 NTFS 磁碟區，以暫存檔的 handle 設定 `FileRenameInfoEx`、`RootDirectory` 為持有的父目錄 handle 時，改名相對於該目錄進行；加上 `FILE_RENAME_FLAG_REPLACE_IF_EXISTS \| FILE_RENAME_FLAG_POSIX_SEMANTICS` 時，即使目標仍被以 `FILE_SHARE_DELETE` 開啟，也以一次操作取代目標；不加 `REPLACE_IF_EXISTS` 時，目標已存在就失敗 | `FILE_RENAME_INFORMATION` 文件：`RootDirectory` 指定相對的目錄；`FILE_RENAME_FLAG_POSIX_SEMANTICS` 讓已開啟的目標也能被取代 | 只用於 §6.3 的建立與取代。取代時核對的 handle 含 `FILE_SHARE_DELETE`，只擋得住對原檔的就地寫入；其他有權限的程序在取代前仍可把目標名稱改走或換入另一個檔案，`FileRenameInfoEx` 依名稱取代，取代的是換入的檔案（§6.3 的「剩下的空窗」）。FAT32、exFAT 等不支援的磁碟區，以及較舊的 Windows，回傳錯誤後退回 `MoveFileExW`（ASM-02、ASM-16）；退回時恢復關閉 handle 到取代之間的空窗。三平台的退回組合：Linux 為 `renameat2` → `renameat`，macOS 為 `renameatx_np` → `renameat`（ASM-17），Windows 為 `FileRenameInfoEx` → `MoveFileExW` | 待驗證。補進 pilot P2：NTFS 上建立與取代各終止 100 次，以及持有 `FILE_SHARE_DELETE` 的 handle 時取代成功；取代前另一個程序把目標名稱改走或換入另一個檔案、目標身分改變時的行為；exFAT 上確認回傳錯誤並退回 |
 
 ### 7.3 不跟隨連結與操作綁定
 
@@ -3585,7 +3585,7 @@ FR-DRF-012 與 B-6 清除的是「已經沒有輸出管理的舊目標」。同�
 
 - ASM-06：Linux 與 macOS 上，持有目錄 fd 不能阻止其他程序搬移該目錄。外部程序在最後一次檢查後把原目錄整個搬到 home 外時，本批的寫入會短暫出現在搬出去的目錄中，§6.3 的步驟 4 發現後經由同一個 fd 復原。寫入不會落在替代的目錄或連結指向的位置。Windows 由 ASM-08 擋下搬移，沒有這個情況。
 - 初始化的 git clone（ASM-22）：Linux 與 macOS 上，最後一次核對後暫存目錄或上層被搬到 home 外，或 clone 進行中路徑上的目錄被換成連結時，git 寫入的檔案可能在 home 外。clone 後核對時路徑仍是改變後的狀態，才會發現，回報失敗，不刪除可能在 home 外的檔案（§4.16、§6.3）；路徑在核對之前被還原時發現不了，home 外可能留下 git 寫入的檔案。clone 開始前的連結替換不受影響（pilot P7）。Windows 依 ASM-08 持有每一層，沒有這個情況。
-- §6.3 的「剩下的空窗」：Windows 不支援 `FileRenameInfoEx` 的磁碟區，以及 Linux、macOS 不支援交換式改名的檔案系統，在最後一次核對與實際取代之間有一次系統呼叫的空窗，空窗內的替換或修改會被取代掉。這不改變寫入位置。
+- §6.3 的「剩下的空窗」：Windows 以 `FileRenameInfoEx` 取代時，在核對到改名完成之間，目標名稱仍可能被改走或換入另一個檔案；不支援 `FileRenameInfoEx` 的磁碟區，以及 Linux、macOS 不支援交換式改名的檔案系統，在最後一次核對與實際取代之間有一次系統呼叫的空窗。空窗內的替換或修改會被取代掉。這不改變寫入位置。
 
 DC-002 的驗收（記錄初始化並套用時建立與修改的所有檔案）沒有外部程序介入，仍可通過。前兩處是 DC-002 在其他程式搬移或替換目錄時的行為，SRS 3.5 節的適用範圍與上述一致；06 依該節與 §8.5 的 A7、A10 設計測試情境。
 
