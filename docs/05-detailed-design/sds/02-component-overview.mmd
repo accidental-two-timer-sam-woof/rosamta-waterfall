@@ -1,0 +1,183 @@
+classDiagram
+    direction TB
+
+    class CliRunner {
+        +run(args: Vec~String~) ExitCode
+    }
+    class ApplyUseCase {
+        <<interface>>
+        +apply_with_layout(lock, layout, req, diags) Checked~ApplyReport~
+    }
+    class ApplyService {
+        +preview(req, diags) Checked~ApplyPlan~
+        +apply(lock, req, diags) Checked~ApplyReport~
+        +apply_with_layout(lock, layout, req, diags) Checked~ApplyReport~
+    }
+    class ManifestService {
+        +add(lock, req, diags) Checked~OperationResult~
+        +update(lock, name, patch, diags) Checked~OperationResult~
+        +forget(lock, name, diags) Checked~OperationResult~
+    }
+    class QueryService {
+        +list_outputs(diags) Vec~OutputListing~
+        +find_outputs(query, diags) Checked~FindResult~
+        +describe_output(key, diags) Checked~Vec~OutputDescription~~
+        +describe_value(field, diags) Checked~ResolvedValueDescription~
+    }
+    class InitializationService {
+        +initialize(lock, req, diags) Checked~InitializationResult~
+    }
+
+    class Layout {
+        -source: HomePath
+        -config: HomePath
+        -state: HomePath
+        +new(host, source, diags)$ Checked~Layout~
+        +with_source(host, source, diags)$ Checked~Layout~
+        +source() HomePath
+        +reserved() Vec~Reserved~
+    }
+    class TemplateValues
+    class DesiredContent
+    class ApprovedPlan
+    class StagedTemp
+    class BindProof
+    class WriteLock {
+        -instance_id: NonZeroU64
+        -_guard: Box~dyn LockGuard~
+        -_local: PhantomData
+        +acquire(fs_acq, state_dir, diags)$ Checked~WriteLock~
+        +bind(fs_mut) Result~BoundFs~
+    }
+    class BoundFs {
+        -fs: dyn FsMutate
+        -proof: BindProof
+    }
+
+    class ConfigLoader {
+        +load_layout(diags) Checked~(LocalSettings, Layout)~
+        +load(layout, diags) EffectiveConfig
+    }
+    class ValueResolver {
+        +resolve(config, host, local, diags)$ ResolvedValues
+    }
+    class SourceLoader {
+        +load(output, diags) Checked~LoadedSource~
+        +references(output, diags) Checked~References~
+    }
+    class PreflightChecker {
+        +check_inputs(ctx, diags)$ Checked~TemplateValues~
+        +check_targets(ctx, targets, diags)$ Checked~Unit~
+        +check_plan(ctx, plan, diags)$ Checked~Unit~
+    }
+    class Planner {
+        +targets(config, enabled) TargetSet
+        +plan(input, budget, diags) Checked~ApplyPlan~
+    }
+    class Executor {
+        +execute(lock, plan: ApprovedPlan, started_at, diags) ApplyReport
+    }
+    class TempJournal {
+        +open(bound: BoundFs, state_dir, op_id)$ Result~Self~
+        +stage(target) Result~StagedTemp~
+        +finish(diags)
+    }
+    class RecoveryManager {
+        +begin(bound: BoundFs, layout, sync, started_at, state)$ Result~Self~
+        +temp_name(at) Result~StagedTemp~
+        +capture(expect, content) Result~SnapshotId~
+        +record(done: Done)
+        +rollback(diags) RecoveryReport
+        +finish(diags)
+        +clean_stale(bound: BoundFs, host, diags)$
+        +report_stale(fs_obs, fs_probe, host, diags)$
+    }
+    class StateStore {
+        +load() StateLoadResult
+        +commit(bound: BoundFs, base: LoadedState, new, temp: StagedTemp) Result~LoadedState~
+    }
+
+    class FsObserve {
+        <<interface>>
+        +inspect(at, content) Result~FileInspection~
+        +location_key(at) Result~LocationKey~
+        +read_file(at, max_bytes) Result~bytes~
+        +prepare_read(at, max_bytes) Result~Prepared~
+    }
+    class FsLockProbe {
+        <<interface>>
+        +probe(state_dir) Result~LockProbe~
+    }
+    class FsLockAcquire {
+        <<interface>>
+        +instance() InstanceToken
+        +lock_exclusive(state_dir) Result~Box~LockGuard~~
+    }
+    class FsMutate {
+        <<interface>>
+        +instance() InstanceToken
+        +ensure_private_dir(proof, at) Result~Unit~
+        +prepare(proof, op: FsOp) Result~Prepared~
+        +hold_dir(proof, expect) Result~HeldDir~
+        +append_line(proof, file, line) Result~Unit~
+        +raw_temp_name(proof, at) HomePath
+    }
+    class GitClient {
+        <<interface>>
+        +clone_into(url: RepoUrl, dest: HeldDir) Result~Unit~
+    }
+
+    FsMutate --|> FsObserve
+
+    CliRunner ..> ApplyService
+    CliRunner ..> ManifestService
+    CliRunner ..> QueryService
+    CliRunner ..> InitializationService
+    CliRunner ..> WriteLock : 寫入子指令取鎖
+    CliRunner ..> FsLockProbe : 唯讀探測
+
+    WriteLock ..> FsLockAcquire : 唯一建構入口
+    WriteLock ..> BoundFs : bind 建立
+    BoundFs *-- BindProof : create only
+    BoundFs ..> FsMutate : 傳入 proof
+
+    ApplyService ..|> ApplyUseCase
+    ApplyService ..> ConfigLoader
+    ApplyService ..> ValueResolver
+    ApplyService ..> SourceLoader
+    ApplyService ..> Planner
+    ApplyService ..> PreflightChecker
+    ApplyService ..> Executor
+    ApplyService ..> StateStore
+    ApplyService ..> ApprovedPlan : create only
+
+    PreflightChecker ..> TemplateValues : create only
+    Planner ..> DesiredContent : create only
+    TempJournal ..> StagedTemp : create only
+    Executor ..> ApprovedPlan : consumes
+
+    InitializationService ..> ApplyUseCase : DIP
+    InitializationService ..> GitClient
+    InitializationService ..> Layout : passes validated
+    InitializationService ..> TempJournal
+    InitializationService ..> BoundFs
+
+    ManifestService ..> ConfigLoader
+    ManifestService ..> StateStore
+    ManifestService ..> TempJournal
+    ManifestService ..> BoundFs
+
+    ConfigLoader ..> FsObserve
+    ConfigLoader ..> Layout : create
+    SourceLoader ..> FsObserve
+    Planner ..> FsObserve
+    QueryService ..> FsObserve
+    QueryService ..> SourceLoader
+
+    StateStore ..> BoundFs
+    Executor ..> RecoveryManager
+    Executor ..> StateStore
+    Executor ..> BoundFs
+    RecoveryManager ..> TempJournal : 委派發行 StagedTemp
+    RecoveryManager ..> BoundFs
+    RecoveryManager ..> FsLockProbe : report_stale

@@ -1,0 +1,28 @@
+flowchart TB
+    subgraph FORGET["C7: ManifestService::forget 崩潰安全三步驟（FR-MAN-025）"]
+        direction TB
+        F1["1. 開啟輕量 TempJournal（txn/op-{id}/journal）<br/>載入 state.json 與 manifest.toml，依名稱與位置鍵找出紀錄"] --> F2["2. 透過 TempJournal 發行 StagedTemp<br/>將紀錄加上 forget_pending = true 並原子提交 state.json"]
+        F2 --> F3["3. 透過 TempJournal 發行來源目錄暫存檔<br/>TomlEditor 移除 [outputs.{name}]（或內建寫 removed = true）<br/>經 parse_manifest 驗證後原子取代 manifest.toml"]
+        F3 --> F4["4. 自 state.json 刪除對應紀錄並原子提交，呼叫 TempJournal::finish<br/>（任一點崩潰：clean_stale 依 journal 清除來源／狀態暫存檔；<br/>Planner 一律 Retain(ForgetPending)，重跑 forget 冪等完成）"]
+    end
+
+    subgraph INIT["C8: InitializationService::initialize 安全初始化（FR-INI-001–011）"]
+        direction TB
+        I1["1. 載入既有 local.toml 並建構已驗證 Layout<br/>（私有欄位強制 source / config / state 互不包含且無連結）"] --> I2{"是否指定遠端 repo？"}
+        I2 -->|否| I_LOCAL["建立空來源目錄與空 manifest.toml<br/>（不改動既有檔案）"]
+        I2 -->|是| I_URL["解析 RepoUrl newtype（僅允許 https://、ssh://、SCP）<br/>https:// 拒絕任何 userinfo、? 與 #；ssh/SCP 拒絕密碼、斜線與 - 開頭<br/>SCP host 拒絕 /；port 須為 1..=65535（防本機路徑與憑證外洩）"]
+        I_URL --> I_CHK["確認正式位置不存在且無殘留暫存目錄<br/>建立暫存目錄並由 BoundFs::hold_dir 持有"]
+        I_CHK --> I_CLONE["GitClient::clone_into（方案 A 三步驟強化子程序）<br/>env_clear + 白名單（Windows ASCII 不分大小寫、Unix 區分大小寫）<br/>1. git -c protocol.allow=never ... clone --no-checkout --no-recurse-submodules -- {url} .<br/>2. 經 HeldDir 寫入 .git/info/attributes = '* -filter'（最高優先序關閉全部 filter）<br/>3. git -c ... checkout -f HEAD（與 clone 共用淨化環境與 cwd）"]
+        I_CLONE --> I_RECHK["HeldDir::recheck 核對路徑仍在 home 內"]
+        I_RECHK -->|核對失敗| I_STALE["回報 init.stale（不刪除可能位於 home 外之檔案）"]
+        I_RECHK -->|git 失敗且核對通過| I_CLEAN["list_tree + RemoveTree 清除暫存目錄<br/>回報 URL 與淨化截斷之 stderr（FR-INI-010）"]
+        I_RECHK -->|成功| I_MOVE["list_tree 記錄清單 → MoveDir 不覆蓋移入正式位置"]
+
+        I_LOCAL --> I_MERGE
+        I_MOVE --> I_MERGE["4. 經 TempJournal 與 TomlEditor 合併 local.toml<br/>（保留未指定值與註解，FR-INI-008）"]
+        I_MERGE -->|寫入失敗且曾移入遠端| I_WITHDRAW["5. 撤回來源：移至暫存名 → 比對 list_tree<br/>無外部改動才 RemoveTree，否則保留並回報"]
+        I_MERGE -->|成功| I_APPLY{"指定 repo 且未停用套用？"}
+        I_APPLY -->|是| I_RUN["6. 透過 ApplyUseCase::apply_with_layout 傳入已驗證 Layout<br/>（消除重讀 local.toml 之時序耦合，套用失敗不撤銷初始化）"]
+        I_APPLY -->|否| I_END(["回傳 InitializationResult（exit 0）"])
+        I_RUN --> I_END2(["回傳首次套用結果與對應 exit code"])
+    end

@@ -1,0 +1,43 @@
+sequenceDiagram
+    participant Caller as Core 寫入服務（Executor / StateStore / ManifestService）
+    participant Bind as WriteLock::bind（Core 集中檢查）
+    participant Hook as SyncHook（測試縫 Test Seam / 正式 NoSync）
+    participant FS as FsMutate（unix / windows / FaultFs）
+    participant OS as 作業系統核心（POSIX / Win32）
+
+    Note over Caller,Bind: WriteLock 僅能由 core::WriteLock::acquire 建構<br/>InstanceToken 採單調遞增 NonZeroU64（無 ABA 與搬移問題）<br/>FaultFs Decorator 轉發內層之 InstanceToken
+    Caller->>Bind: lock.bind(fs)
+    Bind->>Bind: 比對 InstanceToken.id()（不符即 ForeignLock）
+    Bind-->>Caller: Ok(BoundFs { fs, proof: BindProof })
+
+    Caller->>FS: bound.prepare(op) → fs.prepare(&proof, op)
+    FS->>OS: 步驟 1 自 home handle 逐層開啟父目錄<br/>Unix: openat(O_NOFOLLOW|O_DIRECTORY)<br/>Win: FILE_FLAG_OPEN_REPARSE_POINT（不含 FILE_SHARE_DELETE）
+    FS->>OS: 步驟 2 核對每層 FileId、目標類型、身分與串流 SHA-256
+    alt 任一層不符或出現連結
+        FS-->>Caller: Err(FsError::Stale / LinkInPath)（不執行系統呼叫）
+    else 核對通過
+        FS-->>Caller: Ok(Box<dyn Prepared>)（持有目錄與目標 handle）
+    end
+
+    Caller->>Hook: reach(BeforeOperation / BeforeCapture, op, at)
+
+    Caller->>FS: prepared.execute()
+    Note over FS,OS: 步驟 3 經由已持有 handle 執行原子操作<br/>暫存檔：0600(Unix) / CREATE_NEW(Win) + fsync<br/>建立：Unix linkat / Win FileRenameInfoEx(不取代)<br/>取代(Linux)：renameat2(EXCHANGE) 核對舊檔（不支援退回 renameat）<br/>取代(macOS)：APFS renameatx_np(SWAP)（非 APFS 退回 renameat）<br/>取代(Win)：NTFS FileRenameInfoEx(POSIX)（非 NTFS 退回 MoveFileExW）<br/>刪除：Unix renameat 移開核對 / Win FileDispositionInfo<br/>目錄：mkdirat+openat(O_NOFOLLOW) / CreateDirectoryW+核對
+    FS->>OS: 執行綁定系統呼叫
+    alt 交換或移開後發現版本不符
+        FS->>OS: 立即換回原位（applied = Undone）
+        FS-->>Caller: Err(FsError::Stale)
+    else 操作成功
+        FS-->>Caller: Ok(Box<dyn Executed>)
+    end
+
+    Caller->>Hook: reach(AfterOperation / AfterCapture, op, at)
+
+    Caller->>FS: executed.confirm()
+    FS->>OS: 步驟 4 自 home 再次走訪，確認路徑仍通往持有之父目錄<br/>且目標身分與版本為預期結果
+    alt 路徑已遭搬移（Unix ASM-06）
+        FS->>OS: 步驟 5 經由持有之 handle 復原本次寫入（applied = Undone）
+        FS-->>Caller: Err(FsError::Stale(PathMoved))
+    else 確認通過
+        FS-->>Caller: Ok(OpOutcome { result, written, captured })
+    end

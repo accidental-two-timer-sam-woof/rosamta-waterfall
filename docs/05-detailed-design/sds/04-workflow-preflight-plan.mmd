@@ -1,0 +1,32 @@
+flowchart TD
+    START([進入預檢與規劃階段]) --> LOAD["SourceLoader（僅 FsObserve）載入啟用來源<br/>Template：MiniJinja(fuel + LimitedWriter) 編譯與靜態分析<br/>Verbatim：限大小逐位元組讀取"]
+    LOAD --> PAR1["Stage 1: PreflightChecker::check_inputs<br/>驗證狀態檔、欄位型別/範圍/色碼/必填、<br/>版本相容、未定義引用、權限(含 owner-read 檢查)"]
+    LOAD --> PAR2["Planner::targets + Stage 2: check_targets<br/>展開並以元件序列檢查 home 邊界、計算 LocationKey<br/>檢查啟用輸出碰撞、保留位置、連結父目錄<br/>（舊檔待清除之 Ancestor 留至 Stage 3 判定）"]
+    PAR1 --> GATE1{"Config 完整且<br/>Stage 1 & Stage 2 皆無錯誤？"}
+    PAR2 --> GATE1
+    GATE1 -->|否| FAIL1(["一次彙整全部診斷（USE-004）<br/>Outcome = PreflightFailed → exit 1"])
+
+    GATE1 -->|是| PLAN["Planner::plan(input, budget, diags)<br/>每渲染 DesiredContent 與讀入預覽舊檔即累計 PlanBudget（上限 256 MiB）<br/>超限立即停止配置並記 plan.budget-exceeded（Fail-Fast）<br/>記錄 creates_dirs 與非目錄祖先、正規化 Choices、串流雜湊觀測"]
+    PLAN --> CLASSIFY{"目標狀態與雙基準（O, D）判定"}
+    CLASSIFY -->|紀錄帶 forget_pending| FP["強制 Retain(ForgetPending)<br/>（無論 manifest 是否仍宣告，絕不寫入或刪除）"]
+    CLASSIFY -->|有紀錄且位置確認| DRIFT{"目前內容 C 與 O、N 比較"}
+    DRIFT -->|C == N| MATCH["不重寫內容，必要時更新紀錄或權限"]
+    DRIFT -->|C == O 且 N == D| NOOP["Action: Unchanged（不寫入）"]
+    DRIFT -->|C == O 且 N != D| UPD["Action: Update（一般更新）"]
+    DRIFT -->|C != O 且 C != N| DCONF["Drift 衝突，依 Choices 決定<br/>略過(預設) / 覆寫 / 接受<br/>（嚴格模式標記 strict_blocked）"]
+
+    CLASSIFY -->|無紀錄或符號連結| UNMG{"目標存在且內容 != N？"}
+    UNMG -->|不存在| CRT["Action: Create（記錄 creates_dirs 與阻塞祖先）"]
+    UNMG -->|存在且 C == N（一般檔）| ADOPT["直接納管（FR-MAN-021，不備份）"]
+    UNMG -->|已宣告 takeover| TKO["Disposition: Takeover（先備份再取代）"]
+    UNMG -->|未宣告 takeover| RET1["Disposition: Retain(Unmanaged)"]
+
+    CLASSIFY -->|舊紀錄未被啟用輸出比對| CLN{"舊目標現況"}
+    CLN -->|不存在| RMREC["移除紀錄（完成）"]
+    CLN -->|未修改一般檔或指定刪除| DEL["Action: Delete"]
+    CLN -->|已修改 / 連結 / 位置未確認| RET2["Disposition: Retain"]
+
+    FP & MATCH & NOOP & UPD & DCONF & CRT & ADOPT & TKO & RET1 & RMREC & DEL & RET2 --> STAGE3["Stage 3: PreflightChecker::check_plan<br/>檢查不支援類型、跨裝置連結備份、未知 Choices 目標、<br/>彙整預算超限診斷，以及非目錄祖先檢查<br/>（僅允許同批 Delete 之舊檔，其餘一律報 target.ancestor-not-dir）"]
+    STAGE3 --> GATE2{"Stage 3 通過？"}
+    GATE2 -->|否| FAIL2(["回報預檢診斷，Outcome = PreflightFailed → exit 1"])
+    GATE2 -->|是| DONE(["產出 ApplyPlan（預覽直接回報，套用進入模式檢查）"])

@@ -1,0 +1,63 @@
+sequenceDiagram
+    participant A as ApplyService
+    participant E as Executor
+    participant R as RecoveryManager
+    participant F as BoundFs
+    participant S as StateStore
+
+    Note over A: 預檢通過且 strict_blocked() == false<br/>建立 ApprovedPlan（唯一建立者）
+    A->>E: execute(lock, approved_plan, started_at, diags)
+    Note over E: 集中執行 lock.bind(fs) 取得 BoundFs（含 BindProof）<br/>以 &BoundFs 傳遞給各寫入元件（跨實例立即 ForeignLock）
+
+    opt 有目標改動或狀態變更
+        E->>R: begin(&bound, layout, sync, started_at, approved_plan.state_base())
+        R->>F: 開啟內部 TempJournal、建立 txn/{batch}/ 並擷取原狀態快照
+        R-->>E: Ok(recovery) 或 Err(FsError)
+    end
+
+    loop Step 2 依計畫順序（先清除、後啟用）處理各 PlanItem
+        alt Retain 或僅更新紀錄
+            E->>E: 不改動目標檔，暫存狀態紀錄變更
+        else Create / Update / Takeover / Delete / SetMode
+            opt Create 需建立缺失父目錄
+                E->>F: 由淺到深 FsOp::CreateDir（0777 & ~umask / 繼承 DACL）
+                E->>R: record(Done::DirCreated { at, dir_id })
+            end
+            opt 需覆寫或刪除既有一般檔
+                E->>R: capture(expect, content)（複製至 txn/ 並驗證 SHA-256）
+            end
+            opt Takeover
+                E->>F: Backup（hard link 或保留權限複製至 backups/{batch}/）
+            end
+            E->>R: temp_name(target)（經 TempJournal 寫入帶 dir_id 與 CRC32 行並 fsync，回傳 StagedTemp）
+            E->>F: prepare → execute → confirm（寫入 DesiredContent）
+            F-->>E: OpOutcome（含 written SHA-256）
+            E->>E: 核對 written == DesiredContent.sha256
+            E->>R: record(Done)
+        end
+    end
+
+    Note over E: Step 3 提交前重檢所有完成項目（含 Unchanged）與原狀態檔
+    E->>F: inspect(target) & inspect(state_file)
+
+    opt Step 4 新狀態位元組與載入時不同
+        E->>S: commit(&bound, approved_plan.state_base(), new_state, staged_temp)
+        S->>F: 原子建立或取代 state.json（0600，format=1，僅存雜湊）
+        S-->>E: Ok(new_loaded_state) 或 Err(FsError)
+    end
+
+    Note over E: Step 5 完成確認（重檢目標與狀態檔仍符合本批結果）
+    E->>F: inspect(target) & inspect(state_file)
+
+    alt Step 2–5 任一步發生執行錯誤或觀測失效
+        E->>R: rollback(diags)
+        loop 依 Done 相反順序還原目標（DirCreated 僅在 FileId 相符且為空時移除，否則記為 DirNotEmpty 失敗）
+            R->>F: 核對目標現況與快照 SHA-256 後還原
+        end
+        R->>F: 最後還原狀態檔，再清理 TempJournal 暫存檔與 txn/{batch}/
+        R-->>E: RecoveryReport
+        E-->>A: ApplyReport（RolledBack 或 RollbackFailed → exit 1）
+    else 全部通過
+        E->>R: finish(diags)（清理 TempJournal 暫存檔與 txn/{batch}/）
+        E-->>A: ApplyReport（Completed → 0 / Partial → 2 / AllRetained → 1）
+    end
