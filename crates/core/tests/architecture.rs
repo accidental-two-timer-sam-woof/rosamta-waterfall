@@ -1,5 +1,11 @@
-//! Checks the module layers in `rosamta-core` and who may implement the
-//! lock capability traits (SDS §2.1, DD-2).
+//! Checks the module rules of `rosamta-core` (SDS §3.2, §11.3):
+//!
+//! - each module uses only the modules in its "may depend on" column;
+//! - read-only modules never name the write or lock capabilities;
+//! - `init` reaches apply only through `ApplyUseCase`;
+//! - restricted methods and constructors have fixed callers;
+//! - only `rosamta-platform` and `rosamta-testkit` implement the lock
+//!   capability traits.
 #![expect(
     clippy::disallowed_methods,
     reason = "the architecture test reads Rust source files"
@@ -9,10 +15,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use syn::visit::Visit;
-use syn::{ItemImpl, ItemUse, UseTree};
+use syn::{Attribute, ItemImpl, ItemUse, UseTree};
 
-/// Each module, its layer, and the modules in the same layer it may use.
-/// A module may always use modules in lower layers.
+/// Each module, its layer, and every module it may depend on (§3.2).
+/// Layer 1 and up may use all of layer 0.
 const MODULES: &[(&str, u8, &[&str])] = &[
     ("diag", 0, &["name", "path"]),
     ("name", 0, &[]),
@@ -20,29 +26,170 @@ const MODULES: &[(&str, u8, &[&str])] = &[
     ("path", 0, &["host"]),
     ("ports", 0, &["diag", "path"]),
     ("layout", 0, &["diag", "host", "path"]),
-    ("config", 1, &[]),
-    ("docedit", 1, &[]),
-    ("resolve", 1, &["config"]),
-    ("template", 1, &["config"]),
-    ("state", 1, &[]),
-    ("plan", 2, &[]),
-    ("preflight", 2, &["plan"]),
-    ("journal", 2, &[]),
-    ("recovery", 2, &["journal"]),
-    ("exec", 2, &["plan", "recovery"]),
-    ("apply", 3, &[]),
-    ("manage", 3, &[]),
-    ("query", 3, &[]),
-    ("init", 3, &["apply"]),
+    (
+        "config",
+        1,
+        &["diag", "name", "host", "path", "ports", "layout"],
+    ),
+    ("docedit", 1, &["diag"]),
+    (
+        "resolve",
+        1,
+        &["diag", "name", "host", "path", "ports", "layout", "config"],
+    ),
+    (
+        "template",
+        1,
+        &["diag", "name", "host", "path", "ports", "layout", "config"],
+    ),
+    (
+        "state",
+        1,
+        &["diag", "name", "host", "path", "ports", "layout"],
+    ),
+    (
+        "plan",
+        2,
+        &[
+            "diag", "name", "host", "path", "ports", "layout", "config", "resolve", "template",
+            "state",
+        ],
+    ),
+    (
+        "preflight",
+        2,
+        &[
+            "diag", "name", "host", "path", "ports", "layout", "config", "resolve", "template",
+            "state", "plan",
+        ],
+    ),
+    (
+        "journal",
+        2,
+        &["diag", "name", "host", "path", "ports", "layout"],
+    ),
+    (
+        "recovery",
+        2,
+        &[
+            "diag", "name", "host", "path", "ports", "layout", "state", "journal",
+        ],
+    ),
+    (
+        "exec",
+        2,
+        &[
+            "diag", "name", "host", "path", "ports", "layout", "state", "plan", "recovery",
+        ],
+    ),
+    (
+        "apply",
+        3,
+        &[
+            "diag",
+            "name",
+            "host",
+            "path",
+            "ports",
+            "layout",
+            "config",
+            "resolve",
+            "template",
+            "state",
+            "plan",
+            "preflight",
+            "journal",
+            "recovery",
+            "exec",
+        ],
+    ),
+    (
+        "manage",
+        3,
+        &[
+            "diag", "name", "host", "path", "ports", "layout", "config", "docedit", "state",
+            "journal",
+        ],
+    ),
+    (
+        "query",
+        3,
+        &[
+            "diag", "name", "host", "path", "ports", "layout", "config", "resolve", "template",
+        ],
+    ),
+    (
+        "init",
+        3,
+        &[
+            "diag", "name", "host", "path", "ports", "layout", "config", "docedit", "journal",
+            "apply",
+        ],
+    ),
+];
+
+/// Dependencies inside one layer that §3.2 allows.
+const SAME_LAYER: &[(&str, &str)] = &[
+    ("diag", "name"),
+    ("diag", "path"),
+    ("path", "host"),
+    ("ports", "diag"),
+    ("ports", "path"),
+    ("layout", "diag"),
+    ("layout", "host"),
+    ("layout", "path"),
+    ("resolve", "config"),
+    ("template", "config"),
+    ("preflight", "plan"),
+    ("recovery", "journal"),
+    ("exec", "plan"),
+    ("exec", "recovery"),
+    ("init", "apply"),
+];
+
+/// Modules that must not obtain write or lock capabilities (§3.2).
+const READ_ONLY: &[&str] = &["config", "template", "plan", "preflight", "query"];
+const WRITE_CAPABILITIES: &[&str] = &["FsMutate", "FsLockAcquire"];
+
+/// What `init` may take from `apply` (§4.16).
+const INIT_FROM_APPLY: &[&str] = &[
+    "ApplyUseCase",
+    "ApplyRequest",
+    "ApplyReport",
+    "ApplyOutcome",
+];
+
+/// Methods and the modules that may call them. `ports` defines them and
+/// forwards them through `BoundFs` and `WriteLock`.
+const RESTRICTED_METHODS: &[(&str, &[&str])] = &[
+    ("raw_temp_name", &["ports", "journal"]),
+    ("remove_temp", &["ports", "journal", "recovery"]),
+    ("lock_exclusive", &["ports"]),
+];
+
+/// `pub(crate)` constructors and the only module that may call them.
+const RESTRICTED_CONSTRUCTORS: &[(&str, &str)] = &[
+    ("TemplateValues", "preflight"),
+    ("DesiredContent", "plan"),
+    ("ApprovedPlan", "apply"),
+    ("StagedTemp", "journal"),
 ];
 
 /// Traits that only `rosamta-platform` and `rosamta-testkit` may implement.
 const RESTRICTED_TRAITS: &[&str] = &["FsLockAcquire", "FsIdentity"];
 const TRAIT_IMPLEMENTERS: &[&str] = &["platform", "testkit"];
 
+fn allowed_dependencies(module: &str) -> Vec<&'static str> {
+    MODULES
+        .iter()
+        .find(|&&(name, ..)| name == module)
+        .map(|&(_, _, deps)| deps.to_vec())
+        .unwrap_or_default()
+}
+
 #[test]
 fn core_modules_follow_the_layer_map() {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let source = source_dir();
     let library = parse(&source.join("lib.rs"));
     let mut actual: Vec<_> = library
         .items
@@ -57,17 +204,117 @@ fn core_modules_follow_the_layer_map() {
     expected.sort();
     assert_eq!(actual, expected, "add new modules to the layer map");
 
-    for &(module, layer, same_layer) in MODULES {
-        let allowed = MODULES
+    // The table itself points only down, or sideways where §3.2 allows.
+    let layer = |name: &str| {
+        MODULES
             .iter()
-            .filter(|&&(other, other_layer, _)| {
-                other_layer < layer || (other_layer == layer && same_layer.contains(&other))
-            })
-            .map(|&(other, ..)| other)
-            .collect();
-        let mut check = DependencyCheck { module, allowed };
+            .find(|&&(m, ..)| m == name)
+            .map(|&(_, l, _)| l)
+            .unwrap_or_else(|| panic!("unknown module {name}"))
+    };
+    for &(module, module_layer, deps) in MODULES {
+        for &dep in deps {
+            let dep_layer = layer(dep);
+            assert!(
+                dep_layer < module_layer
+                    || (dep_layer == module_layer && SAME_LAYER.contains(&(module, dep))),
+                "{module} (layer {module_layer}) cannot depend on {dep} (layer {dep_layer})"
+            );
+        }
+    }
+
+    for &(module, ..) in MODULES {
+        let mut check = DependencyCheck {
+            module,
+            allowed: allowed_dependencies(module),
+        };
         for file in module_files(&source, module) {
             check.visit_file(&parse(&file));
+        }
+    }
+}
+
+#[test]
+fn read_only_modules_cannot_name_write_or_lock_capabilities() {
+    let source = source_dir();
+    for &module in READ_ONLY {
+        for file in module_files(&source, module) {
+            let refs = References::of(&file, false);
+            for path in &refs.paths {
+                for capability in WRITE_CAPABILITIES {
+                    assert!(
+                        !path.iter().any(|segment| segment == capability),
+                        "{} names {} in {module}, a read-only module (SDS §3.2)",
+                        file.display(),
+                        path.join("::")
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn init_uses_apply_only_through_apply_use_case() {
+    let source = source_dir();
+    for file in module_files(&source, "init") {
+        let refs = References::of(&file, false);
+        for path in &refs.paths {
+            assert!(
+                !path.iter().any(|segment| segment == "ApplyService"),
+                "{} names ApplyService; init must use ApplyUseCase (SDS §4.16)",
+                file.display()
+            );
+            if let [krate, module, item, ..] = path.as_slice()
+                && krate == "crate"
+                && module == "apply"
+            {
+                assert!(
+                    INIT_FROM_APPLY.contains(&item.as_str()),
+                    "{} uses crate::apply::{item}; init may only use {INIT_FROM_APPLY:?}",
+                    file.display()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn restricted_methods_and_constructors_have_fixed_callers() {
+    let source = source_dir();
+    for &(module, ..) in MODULES {
+        for file in module_files(&source, module) {
+            // Builders for tests (`testing.rs`) and `#[cfg(test)]` items may
+            // build these values directly (§11.3).
+            if file.file_name().is_some_and(|name| name == "testing.rs") {
+                continue;
+            }
+            let refs = References::of(&file, true);
+            let called = refs
+                .methods
+                .iter()
+                .chain(refs.paths.iter().filter_map(|p| p.last()));
+            for name in called {
+                for &(method, callers) in RESTRICTED_METHODS {
+                    assert!(
+                        name != method || callers.contains(&module),
+                        "{} calls {method}; only {callers:?} may (SDS §11.3)",
+                        file.display()
+                    );
+                }
+            }
+            for path in &refs.paths {
+                for &(ty, caller) in RESTRICTED_CONSTRUCTORS {
+                    let builds = path
+                        .windows(2)
+                        .any(|pair| pair[0] == ty && pair[1] == "new");
+                    assert!(
+                        !builds || module == caller,
+                        "{} calls {ty}::new; only {caller} may (SDS §11.3)",
+                        file.display()
+                    );
+                }
+            }
         }
     }
 }
@@ -107,6 +354,10 @@ fn only_platform_and_testkit_impl_lock_acquire() {
         found.iter().any(|name| name == "testkit"),
         "expected the testkit doubles to implement {RESTRICTED_TRAITS:?}"
     );
+}
+
+fn source_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
 fn parse(path: &Path) -> syn::File {
@@ -151,7 +402,7 @@ impl DependencyCheck<'_> {
     fn require_dependency(&self, name: &str) {
         assert!(
             name == self.module || self.allowed.contains(&name),
-            "{} cannot depend on {name} (SDS §2.1)",
+            "{} cannot depend on {name} (SDS §3.2)",
             self.module
         );
     }
@@ -201,6 +452,108 @@ impl<'ast> Visit<'ast> for DependencyCheck<'_> {
             );
         }
         syn::visit::visit_path(self, path);
+    }
+}
+
+/// Every path, imported path, and method call in one file.
+#[derive(Default)]
+struct References {
+    /// Skip items under `#[cfg(test)]` or `#[cfg(any(test, ...))]`.
+    skip_tests: bool,
+    paths: Vec<Vec<String>>,
+    methods: Vec<String>,
+}
+
+impl References {
+    fn of(file: &Path, skip_tests: bool) -> Self {
+        let mut refs = Self {
+            skip_tests,
+            ..Self::default()
+        };
+        refs.visit_file(&parse(file));
+        refs
+    }
+
+    fn is_test_only(&self, attrs: &[Attribute]) -> bool {
+        self.skip_tests
+            && attrs.iter().any(|attr| {
+                attr.path().is_ident("cfg")
+                    && matches!(&attr.meta, syn::Meta::List(list)
+                        if list.tokens.to_string().split(|c: char| !c.is_alphanumeric() && c != '_').any(|t| t == "test"))
+            })
+    }
+
+    fn add_use(&mut self, tree: &UseTree, prefix: &mut Vec<String>) {
+        match tree {
+            UseTree::Path(path) => {
+                prefix.push(path.ident.to_string());
+                self.add_use(&path.tree, prefix);
+                prefix.pop();
+            }
+            UseTree::Name(name) => {
+                let mut full = prefix.clone();
+                full.push(name.ident.to_string());
+                self.paths.push(full);
+            }
+            UseTree::Rename(rename) => {
+                let mut full = prefix.clone();
+                full.push(rename.ident.to_string());
+                self.paths.push(full);
+            }
+            UseTree::Glob(_) => {
+                let mut full = prefix.clone();
+                full.push("*".to_owned());
+                self.paths.push(full);
+            }
+            UseTree::Group(group) => {
+                for item in &group.items {
+                    self.add_use(item, prefix);
+                }
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for References {
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        if !self.is_test_only(&item.attrs) {
+            syn::visit::visit_item_mod(self, item);
+        }
+    }
+
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        if !self.is_test_only(&item.attrs) {
+            syn::visit::visit_item_fn(self, item);
+        }
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast ItemImpl) {
+        if !self.is_test_only(&item.attrs) {
+            syn::visit::visit_item_impl(self, item);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        if !self.is_test_only(&item.attrs) {
+            syn::visit::visit_impl_item_fn(self, item);
+        }
+    }
+
+    fn visit_item_use(&mut self, item: &'ast ItemUse) {
+        if !self.is_test_only(&item.attrs) {
+            self.add_use(&item.tree, &mut Vec::new());
+        }
+    }
+
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        self.paths
+            .push(path.segments.iter().map(|s| s.ident.to_string()).collect());
+        syn::visit::visit_path(self, path);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        self.methods.push(call.method.to_string());
+        syn::visit::visit_expr_method_call(self, call);
     }
 }
 
