@@ -14,8 +14,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use syn::punctuated::Punctuated;
 use syn::visit::Visit;
-use syn::{Attribute, ItemImpl, ItemUse, UseTree};
+use syn::{Attribute, Expr, ExprLit, ItemImpl, ItemUse, Lit, Meta, Token, UseTree};
 
 /// Each module, its layer, and every module it may depend on (§3.2).
 /// Layer 1 and up may use all of layer 0.
@@ -458,7 +459,8 @@ impl<'ast> Visit<'ast> for DependencyCheck<'_> {
 /// Every path, imported path, and method call in one file.
 #[derive(Default)]
 struct References {
-    /// Skip items under `#[cfg(test)]` or `#[cfg(any(test, ...))]`.
+    /// Skip items whose `#[cfg(...)]` only holds in test builds (see
+    /// [`is_test_only_cfg`]).
     skip_tests: bool,
     paths: Vec<Vec<String>>,
     methods: Vec<String>,
@@ -475,12 +477,7 @@ impl References {
     }
 
     fn is_test_only(&self, attrs: &[Attribute]) -> bool {
-        self.skip_tests
-            && attrs.iter().any(|attr| {
-                attr.path().is_ident("cfg")
-                    && matches!(&attr.meta, syn::Meta::List(list)
-                        if list.tokens.to_string().split(|c: char| !c.is_alphanumeric() && c != '_').any(|t| t == "test"))
-            })
+        self.skip_tests && attrs.iter().any(is_test_only_cfg)
     }
 
     fn add_use(&mut self, tree: &UseTree, prefix: &mut Vec<String>) {
@@ -511,6 +508,75 @@ impl References {
                 }
             }
         }
+    }
+}
+
+/// Whether `attr` is a `#[cfg(...)]` whose predicate only holds in test
+/// builds, so the item is never part of the shipped program.
+fn is_test_only_cfg(attr: &Attribute) -> bool {
+    attr.path().is_ident("cfg")
+        && attr
+            .parse_args::<Meta>()
+            .is_ok_and(|predicate| cfg_is_test_only(&predicate))
+}
+
+/// Evaluates a `cfg` predicate structurally:
+///
+/// - `test` and `feature = "test-support"` are test-only. `test-support`
+///   only exposes builders for the tests of other crates (see
+///   `crates/core/Cargo.toml`), which is what `testing.rs` files use.
+/// - `all(...)` is test-only when any of its parts is.
+/// - `any(...)` is test-only only when every part is: `any(test, unix)`
+///   also holds in a normal build.
+/// - `not(...)`, any other name, and any other key are not: `not(test)`
+///   holds exactly in a normal build.
+fn cfg_is_test_only(predicate: &Meta) -> bool {
+    match predicate {
+        Meta::Path(path) => path.is_ident("test"),
+        Meta::NameValue(pair) => {
+            pair.path.is_ident("feature")
+                && matches!(&pair.value, Expr::Lit(ExprLit { lit: Lit::Str(name), .. })
+                    if name.value() == "test-support")
+        }
+        Meta::List(list) => {
+            let Ok(parts) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            else {
+                return false;
+            };
+            if list.path.is_ident("all") {
+                parts.iter().any(cfg_is_test_only)
+            } else if list.path.is_ident("any") {
+                !parts.is_empty() && parts.iter().all(cfg_is_test_only)
+            } else {
+                false
+            }
+        }
+    }
+}
+
+#[test]
+fn cfg_predicates_are_evaluated_structurally() {
+    use syn::parse::Parser;
+
+    let cases = [
+        ("#[cfg(test)]", true),
+        ("#[cfg(not(test))]", false),
+        ("#[cfg(all(unix, test))]", true),
+        ("#[cfg(any(test, unix))]", false),
+        ("#[cfg(not(all(test, unix)))]", false),
+        ("#[cfg(any(test, feature = \"test-support\"))]", true),
+        ("#[cfg(any(test, feature = \"other\"))]", false),
+        ("#[cfg(all(not(test), unix))]", false),
+        ("#[cfg(unix)]", false),
+        ("#[cfg(any())]", false),
+        ("#[allow(test)]", false),
+    ];
+    for (text, expected) in cases {
+        let attrs = Attribute::parse_outer
+            .parse_str(text)
+            .unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(attrs.len(), 1, "{text}");
+        assert_eq!(is_test_only_cfg(&attrs[0]), expected, "{text}");
     }
 }
 
