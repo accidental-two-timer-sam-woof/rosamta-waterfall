@@ -462,7 +462,7 @@ classDiagram
 
 ## 7. 詳細類別圖 D5：檔案系統與狀態
 
-對應 §4.10、§4.11。檔案系統依使用者分成四個 trait。`FsMutate` 的每個寫入方法都要求 `BindProof`，它只能由 `WriteLock::bind` 建立；`WriteLock` 只由 core 的 `acquire` 建立，`acquire` 呼叫 `FsLockAcquire::lock_exclusive` 準備狀態目錄並取得鎖定。`bind` 核對實作的 `InstanceToken` 與取得鎖定時的相同。綁定的操作分成 `prepare`、`execute`、`confirm` 三次呼叫，同步點落在呼叫之間（E1）。
+對應 §4.10、§4.11。檔案系統依使用者分成四個 trait。`FsMutate` 的每個寫入方法都要求 `BindProof`，它只能由 `WriteLock::bind` 建立；`WriteLock` 只由 core 的 `acquire` 建立，`acquire` 呼叫 `FsLockAcquire::lock_exclusive` 準備狀態目錄並取得鎖定，被共享鎖定擋住時最多重試 500 ms。`FsLockProbe` 探測到 `Free` 時帶回 `SharedGuard`，持有到掃描 `txn/` 結束（§6.7）。`bind` 核對實作的 `InstanceToken` 與取得鎖定時的相同。綁定的操作分成 `prepare`、`execute`、`confirm` 三次呼叫，同步點落在呼叫之間（E1）。
 
 ```mermaid
 classDiagram
@@ -484,8 +484,11 @@ classDiagram
     class LockProbe {
         <<enumeration>>
         Absent
-        Free
+        Free(SharedGuard)
         HeldByWriter
+    }
+    class SharedGuard {
+        <<interface>>
     }
     class FsIdentity {
         <<interface>>
@@ -633,6 +636,7 @@ classDiagram
     FsLockAcquire --|> FsIdentity
     FsIdentity ..> InstanceToken
     FsLockProbe ..> LockProbe : 產生
+    LockProbe --> SharedGuard : 掃描期間持有
     FsMutate ..> FsOp : 接收
     FsMutate ..> BindProof : 每個方法要求
     FsMutate ..> HeldDir : 產生

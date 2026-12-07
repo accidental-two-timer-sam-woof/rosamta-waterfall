@@ -1227,17 +1227,19 @@ pub trait FsLockProbe {
     fn probe(&self, state_dir: &HomePath) -> Result<LockProbe, FsError>;
 }
 pub enum LockProbe {
-    Absent,        // 鎖定檔不存在：還沒有任何寫入的指令執行過
-    Free,          // 鎖定檔存在，沒有程序持有獨占鎖定
-    HeldByWriter,  // 另一個程序正在執行會寫入的子指令
+    Absent,                     // 鎖定檔不存在：還沒有任何寫入的指令執行過
+    Free(Box<dyn SharedGuard>), // 鎖定檔存在，已取得共享鎖定；drop 時釋放
+    HeldByWriter,               // 另一個程序持有獨占鎖定，正在執行會寫入的子指令
 }
+pub trait SharedGuard {}
 
 /// 實作的身分，供 WriteLock::bind 核對（見下方）。
 pub trait FsIdentity { fn instance(&self) -> &InstanceToken; }
 
 /// 只有 core 的 WriteLock::acquire 呼叫（§11.3 檢查）。
 pub trait FsLockAcquire: FsIdentity {
-    /// 依 §5.1 以私有權限建立缺少的 state_dir，再取得 <state_dir>/lock 的獨占鎖定，不等待（§6.7）。
+    /// 依 §5.1 以私有權限建立缺少的 state_dir，再取得 <state_dir>/lock 的獨占鎖定。
+    /// 被共享鎖定擋住時以退避重試，最多 500 ms，之後回傳 FsErrorKind::Locked（§6.7）。
     fn lock_exclusive(&self, state_dir: &HomePath) -> Result<Box<dyn LockGuard>, FsError>;
 }
 
@@ -1428,7 +1430,7 @@ impl<'a> BoundFs<'a> {
 
 這兩道檢查防的是誤用：忘記取得鎖定、把鎖定用在另一個實作上。在同一個程序內刻意實作假的 trait 來偽造，不在防範的範圍內；§11.3 另以測試限制只有 platform 與 testkit 能實作 `FsLockAcquire` 與 `FsIdentity`。
 
-執行檔對會寫入的子指令，在讀取任何設定之前呼叫 `acquire`，接著以 `bind` 取得 `BoundFs`，呼叫 `RecoveryManager::clean_stale`（§4.13）。不寫入的子指令不呼叫 `acquire`，只以 `FsLockProbe` 探測（§6.7）。
+執行檔對會寫入的子指令，在讀取任何設定之前呼叫 `acquire`，接著以 `bind` 取得 `BoundFs`，呼叫 `RecoveryManager::clean_stale`（§4.13）。不寫入的子指令不呼叫 `acquire`，只以 `FsLockProbe` 探測，探測得到的共享鎖定持有到掃描 `txn/` 結束（§4.13、§6.7）。
 
 **錯誤**：`FsError` 不是診斷；呼叫它的類別把它轉成自己的代碼，例如 `config.read-failed`、`template.read-failed`。本節只產生 `lock.busy`（另一個 rosamta 程序正在執行，附鎖定檔的路徑）、`lock.failed`（建立狀態目錄或開啟鎖定檔失敗）與 `lock.apply-in-progress`（不寫入的指令探測到另一個程序正在寫入，§4.13）。`ForeignLock` 表示程式本身的錯誤（執行檔只會把同一個實作交給 `acquire` 與 `bind`），呼叫端以 `lock.failed` 回報。
 
@@ -1706,7 +1708,7 @@ pub struct RecoveryFailure {
 - `capture` 以 `FsOp::Capture` 寫入 `txn/<批次編號>/<序號>`，比較 `CaptureInfo::sha256` 與 `expect` 的版本，再 `confirm`。三步都通過才回傳 `SnapshotId`；版本不符時刪除副本，回傳觀測失效（A16）。
 - `rollback` 依 §6.6 的回復表，以與 `record` 相反的順序處理每一個 `Done`，最後處理狀態檔。到達 `BeforeRollback` 一次，每個操作在 `BeforeOperation`、`AfterOperation`（`Revert*`、`StateRollback`）到達同步點。使用快照前，以 `Source::Snapshot` 邊讀邊核對 SHA-256（A16）。一項失敗時記下原因，繼續下一項（04 §3.3）。回復成功的接管項目，刪除它的備份；無法回復的，保留備份並列在 `RecoveryFailure::backup`（§5.12）。
 - `rollback` 與 `finish` 都依 §6.5 清理 journal 中的暫存檔與批次目錄，`rollback` 另外移除變空的 `backups/<批次編號>/`。清理失敗只以警告 `apply.cleanup` 回報，不改變結果（04 §3.3）。
-- `report_stale` 只有 `FsObserve` 與 `FsLockProbe`，不會建立或刪除任何東西。它先以 `probe` 探測鎖定：`HeldByWriter` 時另一個程序正在執行，`txn/` 中的批次目錄可能屬於它，不當作殘留，改回報警告 `lock.apply-in-progress`；`Absent` 或 `Free` 時才把批次目錄列為殘留。
+- `report_stale` 只有 `FsObserve` 與 `FsLockProbe`，不會建立或刪除任何東西。它先以 `probe` 探測鎖定：`HeldByWriter` 時另一個程序正在執行，`txn/` 中的批次目錄可能屬於它，不當作殘留，改回報警告 `lock.apply-in-progress`。`Free` 時持有 `SharedGuard` 直到掃描 `txn/` 結束，掃描期間寫入的程序無法開始，探測與掃描因此相對於寫入是一次完成的，不會把剛開始的批次誤報為殘留。`Absent` 表示鎖定檔還沒建立過，沒有可以持有的鎖定，直接掃描：這時 `txn/` 通常不存在；第一個寫入的程序剛好在這段時間建立鎖定檔與批次目錄時，可能誤報一次殘留，列為已知的限制。
 - `clean_stale` 與 `report_stale` 以 `Layout::state_dir`、`Layout::config_dir` 與 `Layout::txn_root` 找出位置，不需要來源目錄，所以初始化在決定來源目錄之前也能呼叫。
 - `clean_stale` 依每個殘留批次目錄中的 journal 清理（§6.5），以警告 `apply.stale-batch` 說明該批次沒有正常結束。狀態目錄與設定目錄最上層、名稱含 `.rosamta-tmp.` 的項目，是管理與初始化留下的暫存檔，一併刪除；來源目錄中的不刪除，因為來源目錄由使用者以 git 管理，這類檔案會出現在 `git status` 中。
 
@@ -2573,13 +2575,13 @@ Windows 的目錄 handle 擋下了改名（ASM-08），步驟 4 是多一層保�
 
 SRS AS-5 假設同一組目標同時只有一個 rosamta 程序在套用；03 §12「並行與外部修改」要求說明多個 rosamta 同時執行時怎麼處理。
 
-- 會寫入的子指令（套用，包括指定接受 drift；納入管理、修改屬性、停止管理；初始化）在讀取任何設定之前，取得 `<狀態目錄>/lock` 的獨占鎖定，持有到程序結束。取不到時立即回報「另一個 rosamta 程序正在執行」與鎖定檔的路徑，回傳 `1`，不等待。
-- 預覽、摘要、查詢與說明不取得鎖定：鎖定檔可能需要建立，違反預覽與查詢的唯讀要求（FR-PLN-004、FR-QRY-006）。另一個程序正在套用時，預覽看到的是當下的檔案。這些指令只以 `FsLockProbe` 探測：鎖定檔不存在時不建立它；存在時以共享鎖試探，取得即釋放，取不到表示有程序正在寫入（§4.13 的 `report_stale`）。
-- Linux 與 macOS：經 §6.1 的走訪，以 `openat(O_RDWR | O_CREAT | O_NOFOLLOW, 0600)` 開啟鎖定檔，再呼叫 `flock(LOCK_EX | LOCK_NB)`。不用 `fcntl` 的記錄鎖：同一個程序關閉該檔案的任何一個 fd，`fcntl` 鎖就會釋放。Windows：以共用模式 `0` 和 `OPEN_ALWAYS` 開啟，已被其他程序開啟時以 `ERROR_SHARING_VIOLATION` 失敗（ASM-20）。
+- 會寫入的子指令（套用，包括指定接受 drift；納入管理、修改屬性、停止管理；初始化）在讀取任何設定之前，取得 `<狀態目錄>/lock` 的獨占鎖定，持有到程序結束。被另一個寫入的程序擋住，或被不寫入的指令短暫持有的共享鎖定擋住時，以退避重試，總共最多 500 ms；仍取不到時回報「另一個 rosamta 程序正在執行」與鎖定檔的路徑，回傳 `1`。不無限等待：USE-001 要求排程與自動化的執行不會卡住。
+- 預覽、摘要、查詢與說明不取得鎖定：鎖定檔可能需要建立，違反預覽與查詢的唯讀要求（FR-PLN-004、FR-QRY-006）。另一個程序正在套用時，預覽看到的是當下的檔案。這些指令只以 `FsLockProbe` 探測：鎖定檔不存在時不建立它；存在時以唯讀開啟並取得共享鎖定，持有到掃描 `txn/` 結束；取不到表示有程序正在寫入（§4.13 的 `report_stale`）。共享鎖定只持有掃描的時間，寫入端的 500 ms 重試涵蓋它，所以狀態列等工具反覆執行 `status` 時，排程的 `apply` 不會隨機以 `1` 失敗。
+- Linux 與 macOS：經 §6.1 的走訪，以 `openat(O_RDWR | O_CREAT | O_NOFOLLOW, 0600)` 開啟鎖定檔，再呼叫 `flock(LOCK_EX | LOCK_NB)`。不用 `fcntl` 的記錄鎖：同一個程序關閉該檔案的任何一個 fd，`fcntl` 鎖就會釋放。共享鎖定用 `flock(LOCK_SH | LOCK_NB)`。Windows：以 `OPEN_ALWAYS` 開啟鎖定檔，共用模式允許讀寫，再以 `LockFileEx(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY)` 鎖定固定的位元組範圍；共享鎖定不加 `LOCKFILE_EXCLUSIVE_LOCK`。被其他程序鎖住時以 `ERROR_LOCK_VIOLATION` 失敗（ASM-20）。不用共用模式 `0`：防毒軟體或備份程式短暫開啟鎖定檔時，共用模式 `0` 也會失敗，被誤判成另一個 rosamta 程序。
 - 程序結束或被終止時，作業系統釋放鎖定，不會留下需要手動刪除的鎖。鎖定檔建立後不刪除：刪除後再建立，兩個程序可能各自鎖住不同的檔案。
 - 狀態目錄與鎖定檔可能還不存在。只有會寫入的子指令會呼叫 `WriteLock::acquire`；它呼叫 platform 的 `FsLockAcquire::lock_exclusive`，依 §5.1 以私有權限建立缺少的狀態目錄，再建立或開啟鎖定檔並取得鎖定。這一步只準備鎖定，其他變更須等鎖定成功、以 `WriteLock::bind` 取得 `BoundFs` 後再做（§4.10）。
 
-**停止管理與套用**（§5.13、FR-MAN-025、04 §2）：兩者取得同一個鎖定，不會交錯執行。套用在取得鎖定之後才規劃，不沿用先前預覽的計畫，所以停止管理完成後的套用，一定依新的 manifest 與狀態檔規劃；04 §2 提到的計畫版本檢查不需要另外實作。A5 最後一個情境中，若在套用持有鎖定時執行停止管理，停止管理會因取不到鎖定而失敗，套用依原計畫完成，屬於 04 §5「平台阻止外部操作」的情形。
+**停止管理與套用**（§5.13、FR-MAN-025、04 §2）：兩者取得同一個鎖定，不會交錯執行。套用在取得鎖定之後才規劃，不沿用先前預覽的計畫，所以停止管理完成後的套用，一定依新的 manifest 與狀態檔規劃；04 §2 提到的計畫版本檢查不需要另外實作。A5 最後一個情境中，若在套用持有鎖定時執行停止管理，停止管理重試 500 ms 後仍取不到鎖定而失敗，套用依原計畫完成，屬於 04 §5「平台阻止外部操作」的情形。
 
 鎖定只協調 rosamta 程序之間的執行。其他程式的改動，由 §6.3 的核對處理。兩個 rosamta 程序使用不同的狀態目錄時（例如 `XDG_STATE_HOME` 不同），鎖定無效，這已超出 AS-5 的範圍，但 §6.3 的核對仍然有效。
 
@@ -2601,7 +2603,7 @@ SRS AS-5 假設同一組目標同時只有一個 rosamta 程序在套用；03 §
 | 視為連結的目標 | 符號連結 | 同 Linux | 只有 `IO_REPARSE_TAG_SYMLINK`；其他 reparse point 屬於其他類型 |
 | 不開檔讀取的類型 | 目錄、FIFO、裝置檔、通訊端 | 同 Linux | 目錄、`IO_REPARSE_TAG_SYMLINK` 以外的 reparse point |
 | 建立符號連結 | 不需要（ASM-13） | 不需要 | 不需要 |
-| 鎖定 | `flock` | `flock` | 共用模式 `0` |
+| 鎖定 | `flock`；寫入端最多重試 500 ms | `flock`；同 Linux | `LockFileEx`；同 Linux |
 | 名稱限制 | 不含 `/` 與 NUL | 同 Linux | §6.1 第 5 步 |
 | 路徑長度 | — | — | 內部使用 `\\?\` |
 
@@ -2695,7 +2697,7 @@ ASM-04 只在同一批次內比較檔案身分。狀態檔另外記錄目標父�
 | ASM-17 | Linux 的 `renameat2(RENAME_EXCHANGE)` 與 macOS 的 `renameatx_np(RENAME_SWAP)` 以一次操作交換兩個名稱，任何時間點兩個名稱都指向完整的檔案 | Linux `rename(2)`：`RENAME_EXCHANGE` 以原子方式交換 oldpath 與 newpath，兩者都須存在，Linux 3.15 起提供，須檔案系統支援。macOS `rename(2)`：`RENAME_SWAP` 交換來源與目的地，須檔案系統支援（`VOL_CAP_INT_RENAME_SWAP`） | 不支援時回傳 `EINVAL` 或 `ENOTSUP`，§6.3 改用 `renameat`，最後一次核對與取代之間留有空窗（ASM-07）。程序在交換後被終止時，目標是完整的新檔，舊檔留在暫存檔的名稱下，由 §6.5 清理。pilot 沒有測試不支援交換的檔案系統，退回 `renameat` 的路徑由 06 驗證 | 通過。Linux 與 macOS 交換後，兩個名稱的身分互換；目標是連結時，搬動的是連結本身，所指檔案不變；另一個名稱不存在時以 `ENOENT` 失敗。另一個程序反覆交換時讀取 10,000 次、終止 50 次，沒有一次找不到檔案或讀到不完整的內容。依 §6.3 實作的取代與刪除，在 `BeforeOperation` 把目標換成一般檔案、連結或目錄，或就地修改，都判定不符並放回原位，沒有留下暫存檔 |
 | ASM-18 | Windows 上，以 `FILE_READ_DATA` 開啟、共用模式只有 `FILE_SHARE_READ` 的檔案 handle 存在期間，其他程序無法改名、刪除或寫入該檔案 | `CreateFileW` 文件：沒有 `FILE_SHARE_DELETE` 時，其他程序以 delete 存取權開啟會失敗；沒有 `FILE_SHARE_WRITE` 時，以寫入存取權開啟會失敗 | ASM-08 的檔案版本。ASM-08 發現只有屬性存取權的 handle 不參與共用檢查，所以須帶 `FILE_READ_DATA`。關閉 handle 到 `MoveFileExW` 之間的空窗不受保護（§6.3）。其他程序以 `MoveFileExW` 取代目標時，失敗的錯誤是 `ERROR_ACCESS_DENIED`，不是 sharing violation | 有條件。兩個 Windows job 中，取代與刪除持有目標期間，另一個程序的改名、刪除與寫入都以 `ERROR_SHARING_VIOLATION` 失敗，取代目標以 `ERROR_ACCESS_DENIED` 失敗，讀取成功；之後操作照計畫完成。對照組：只有屬性存取權的 handle 擋不住改名、刪除與寫入 |
 | ASM-19 | Windows 上，`CreateDirectoryW` 可在建立時指定 DACL，之後在目錄中建立的檔案繼承它；`GetSecurityInfo`、`SetSecurityInfo` 可經由 handle 讀取並設定檔案的 DACL，包含是否繼承上層 | `CreateDirectoryW` 文件：`lpSecurityAttributes` 指定新目錄的安全描述元。`SetSecurityInfo` 文件：`PROTECTED_DACL_SECURITY_INFORMATION` 使 DACL 不繼承上層 | 讀取原檔的 DACL 須有 `READ_CONTROL`，設定暫存檔的 DACL 須有 `WRITE_DAC`，檔案擁有者兩者都有。不成立時，取代後的輸出改用目錄繼承的 ACL（同 ASM-02），程式目錄則沿用上層的 ACL | 通過。兩個 Windows job 中，以 `D:P` 加三個 `OICI` 項目建立的目錄，DACL 與指定的相同；其中新建的檔案只有這三個繼承來的項目。原檔的 DACL 不繼承上層，或含明確項目時，複製到暫存檔再以 `MoveFileExW` 取代，取代後的 SDDL 與原本完全相同。對照組：不複製時，明確項目與不繼承的設定都不見了，只剩目錄繼承的項目，與 ASM-02 相符 |
-| ASM-20 | Linux 與 macOS 的 `flock(LOCK_EX \| LOCK_NB)`，在其他程序持有鎖定時以 `EWOULDBLOCK` 失敗；Windows 以共用模式 `0` 開啟的檔案，其他程序再開啟時以 `ERROR_SHARING_VIOLATION` 失敗。兩者都在程序結束時釋放 | Linux `flock(2)`：鎖定屬於 open file description，所有相關的 fd 關閉時釋放。macOS `flock(2)`：`LOCK_NB` 時以 `EWOULDBLOCK` 失敗。`CreateFileW` 文件：共用模式為 `0` 時，其他程序無法開啟該檔案 | `flock` 不屬於 POSIX，但 Linux 與 macOS 都提供。網路檔案系統不在範圍內。不成立時，兩個 rosamta 程序可能同時套用，這超出 AS-5 的範圍，§6.3 的核對仍然有效 | 通過。三平台上，持有鎖定時另一個程序都失敗（Linux 與 macOS 為 `EWOULDBLOCK`，Windows 為 `ERROR_SHARING_VIOLATION`）。Linux 與 macOS 在同一個程序內開啟再關閉同一個檔案的另一個 fd，鎖定仍在。持有者被終止後，第一次嘗試就取得鎖定；鎖定檔沒有被刪除 |
+| ASM-20 | Linux 與 macOS 的 `flock(LOCK_EX \| LOCK_NB)`、`flock(LOCK_SH \| LOCK_NB)`，在其他程序持有衝突的鎖定時以 `EWOULDBLOCK` 失敗；Windows 的 `LockFileEx` 加 `LOCKFILE_FAIL_IMMEDIATELY`，在其他程序持有衝突的鎖定時以 `ERROR_LOCK_VIOLATION` 失敗，共享鎖定之間不衝突。兩者都在程序結束時釋放 | Linux `flock(2)`：鎖定屬於 open file description，所有相關的 fd 關閉時釋放。macOS `flock(2)`：`LOCK_NB` 時以 `EWOULDBLOCK` 失敗。`LockFileEx` 文件：不指定 `LOCKFILE_EXCLUSIVE_LOCK` 時為共享鎖定；程序結束時由作業系統釋放 | `flock` 不屬於 POSIX，但 Linux 與 macOS 都提供。網路檔案系統不在範圍內。不成立時，兩個 rosamta 程序可能同時套用，這超出 AS-5 的範圍，§6.3 的核對仍然有效 | Linux 與 macOS 通過，Windows 待 06 驗證。pilot P6 測的是獨占鎖定與 Windows 的共用模式 `0`：三平台上，持有鎖定時另一個程序都失敗（Linux 與 macOS 為 `EWOULDBLOCK`，Windows 為 `ERROR_SHARING_VIOLATION`）。Linux 與 macOS 在同一個程序內開啟再關閉同一個檔案的另一個 fd，鎖定仍在。持有者被終止後，第一次嘗試就取得鎖定；鎖定檔沒有被刪除。Windows 改用 `LockFileEx` 後，以及共享鎖定與 500 ms 重試，都還沒有 pilot 結果，由 06 驗證 |
 | ASM-21 | Linux 與 macOS 上，以 `O_NONBLOCK` 開啟 FIFO 或裝置檔不會阻塞 | POSIX `open`：以 `O_RDONLY \| O_NONBLOCK` 開啟 FIFO 立即返回；支援非阻塞開啟的裝置檔也立即返回 | 只在判定類型與開檔之間被換成特殊檔案時才會遇到；開啟後以 handle 判定類型，不是一般檔案就不讀取（§6.3）。pilot 沒有測試裝置檔 | 通過。Linux 與 macOS 以 `O_NOFOLLOW \| O_NONBLOCK` 開啟 FIFO 都立即返回，以 handle 判定為其他類型。對照組：不加 `O_NONBLOCK` 時開啟會阻塞 |
 
 ### 7.8 初始化的 git clone 與撤回
@@ -3030,7 +3032,7 @@ error[preflight.collision]: outputs "nvim" and "nvim-work" have the same target 
 
 | 代碼 | 訊息包含 | 提示 |
 | --- | --- | --- |
-| `lock.busy` | 鎖定檔的路徑 | 等另一個 rosamta 程序結束後重試 |
+| `lock.busy` | 鎖定檔的路徑；已重試 500 ms | 等另一個 rosamta 程序結束後重試 |
 | `lock.failed` | 狀態目錄或鎖定檔的路徑、作業系統的錯誤 | — |
 | `lock.apply-in-progress` | 鎖定檔的路徑；說明另一個 rosamta 程序正在寫入，`txn/` 中的批次目錄可能屬於它 | 等該程序結束後再執行 |
 | `plan.inspect-failed` | 目標路徑、作業系統的錯誤 | — |
@@ -3580,7 +3582,7 @@ DC-002 的驗收（記錄初始化並套用時建立與修改的所有檔案）�
 | ASM-17 | A18 最後一個情境、A19、A21、A23：Linux 與 macOS 交換後核對 | 不支援交換的檔案系統，退回 `renameat` 的路徑（§6.3） |
 | ASM-18 | A18 最後一個情境、A19、A21、A23：Windows 持有目標時擋下外部操作 | — |
 | ASM-19 | A13：Windows 上程式目錄的存取限制 | 原檔的 DACL 有明確的項目或不繼承上層時，取代後保有原本的 DACL（FR-MAN-016、§6.4） |
-| ASM-20 | A5 最後一個情境：套用持有鎖定時停止管理 | 兩個會寫入的子指令同時執行，後者立即失敗（§6.7） |
+| ASM-20 | A5 最後一個情境：套用持有鎖定時停止管理 | 兩個會寫入的子指令同時執行，後者重試 500 ms 後失敗；不寫入的指令持有共享鎖定時，寫入的指令在重試內取得鎖定（§6.7） |
 | ASM-21 | A18：無寫入端的 FIFO | 裝置檔（§7.7） |
 | ASM-22 | A7：clone 前替換暫存目錄的上層（§8.5） | clone 進行中替換路徑上的目錄；HTTPS 與 SSH 的遠端（§7.8） |
 | ASM-23 | A7：撤回來源目錄前改動其中的檔案（§8.5） | 改寫內容、大小不變並還原修改時間，Linux 與 macOS 上撤回仍保留該檔案 |
