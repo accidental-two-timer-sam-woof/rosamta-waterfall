@@ -1260,7 +1260,7 @@ pub trait FsObserve {
     /// 讀取一般檔案的綁定版本：prepare 走訪並核對類型，execute 經由持有的 handle 開檔讀取，
     /// confirm 重新走訪（§6.3）。其他類型以 FsErrorKind::NotRegular 失敗。
     /// 檔案超過 max_bytes 時，execute 以 FsErrorKind::TooLarge 失敗，不讀入內容。
-    fn prepare_read<'a>(&'a self, at: &HomePath, max_bytes: u64) -> Result<Box<dyn Prepared + 'a>, FsError>;
+    fn prepare_read<'a>(&'a self, at: &HomePath, max_bytes: u64) -> Result<Box<dyn Prepared<'a> + 'a>, FsError>;
     /// prepare_read 的三次呼叫連續執行，中間沒有同步點。
     fn read_file(&self, at: &HomePath, max_bytes: u64) -> Result<(Vec<u8>, Observation), FsError> { /* … */ }
 }
@@ -1295,15 +1295,17 @@ pub trait FsMutate: FsObserve + FsIdentity {
     /// 附加一行到 journal（§6.5）並 fsync。
     fn append_line(&self, proof: &BindProof<'_>, file: &HomePath, line: &str) -> Result<(), FsError>;
     /// 綁定的操作（§6.3）：三次呼叫。
-    fn prepare<'a>(&'a self, proof: &BindProof<'_>, op: FsOp<'a>) -> Result<Box<dyn Prepared + 'a>, FsError>;
+    fn prepare<'a>(&'a self, proof: &BindProof<'_>, op: FsOp<'a>) -> Result<Box<dyn Prepared<'a> + 'a>, FsError>;
     /// 與 at 同一目錄的暫存檔名稱：.<名稱>.rosamta-tmp.<程序編號>.<序號>（§5.1）。
     fn raw_temp_name(&self, proof: &BindProof<'_>, at: &HomePath) -> HomePath;
     /// 依 dir_id 核對父目錄，驗證 name 符合暫存檔格式且為一般檔案（不跟隨連結）後直接刪除；
     /// 目標已不存在時視為成功（冪等）。供 TempJournal::finish 與 clean_stale 清理使用。
-    fn remove_temp(&self, proof: &BindProof<'_>, parent: &HomePath, dir_id: &PersistentId, name: &str) -> Result<(), FsError>;
+    /// parent 為 None 表示暫存檔直接位於 home 根目錄（HomePath 不允許空路徑），Some(dir) 為 home 下的子目錄。
+    fn remove_temp(&self, proof: &BindProof<'_>, parent: Option<&HomePath>, dir_id: &PersistentId, name: &str) -> Result<(), FsError>;
 }
 
-pub trait Prepared { fn execute(self: Box<Self>) -> Result<Box<dyn Executed>, FsError>; }
+/// Executed 帶有與 Prepared 相同的生命週期，仍借用 BoundFs 與 WriteLock（見下方）。
+pub trait Prepared<'a> { fn execute(self: Box<Self>) -> Result<Box<dyn Executed + 'a>, FsError>; }
 pub trait HeldDir {
     fn at(&self) -> &HomePath;
     /// git 的工作目錄：Linux 與 macOS 為持有的目錄 fd，Windows 為實際路徑（每一層都持有中）。
@@ -1334,6 +1336,8 @@ platform 的實作與 testkit 的 `FaultFs`、`RecordingFs` 都實作全部四�
 | `prepare` | 1、2：從 home 走訪、核對父目錄與目標，持有 handle | `BeforeOperation`；擷取快照與製作備份為 `BeforeCapture` |
 | `execute` | 3：系統呼叫；取代與刪除另含交換或移開後的核對，不符時換回原位 | `AfterOperation`；擷取快照與製作備份為 `AfterCapture` |
 | `confirm` | 4、5：再從 home 走訪，確認路徑仍通往持有的目錄，目標是預期的結果；路徑已改變時經由 handle 復原 | — |
+
+`Prepared<'a>` 回傳的 `Executed` 帶有同一個生命週期 `'a`，所以 `Executed` 也借用 `BoundFs` 與它背後的 `WriteLock`。`confirm` 遇到 `PathMoved` 時會經由 handle 執行復原寫入，這個綁定讓編譯器擋下「釋放獨占鎖定後仍呼叫 `confirm`」的寫法。
 
 ```rust
 pub enum FsOp<'a> {
@@ -1388,7 +1392,7 @@ pub struct SecurityInfo { /* Linux 與 macOS 的權限位元，或 Windows 的 D
 - `written` 由實作在寫入暫存檔時計算，是實際寫入檔案的位元組；core 以它核對期望的版本（§4.14）。
 - 錯誤不會被當成「不存在」：只有作業系統回報不存在（`ENOENT`、`ERROR_FILE_NOT_FOUND` 等）才是 `Missing`（03 C4）。
 - `remove_temp` 只做一步，不經過 `prepare`、`execute`、`confirm`，也不使用 `StagedTemp`：
-  1. 依 §6.1 從 home 不跟隨連結走訪到 `parent`，持有它的 handle P，核對 P 的身分等於 `dir_id`；不符時回傳 `Stale(Parent)`。
+  1. 依 §6.1 從 home 不跟隨連結走訪到 `parent`，持有它的 handle P，核對 P 的身分等於 `dir_id`；不符時回傳 `Stale(Parent)`。`parent` 為 `None` 時，P 就是 home 目錄本身，例如 `~/.gitconfig` 的暫存檔，核對 home 目錄的身分。
   2. 再檢查一次 `name` 符合 `^\.[^/]+\.rosamta-tmp\.[0-9]+(\.[0-9]+)?$`，不符時回傳 `NotTempName`，不刪除。
   3. 不跟隨連結取得 `name` 的類型：Linux 與 macOS 用 `fstatat(P, name, AT_SYMLINK_NOFOLLOW)`；Windows 以 `DELETE` 權限、`FILE_FLAG_OPEN_REPARSE_POINT` 開啟，共用模式只有 `FILE_SHARE_READ`，不跟隨 reparse point。類型必須是一般檔案（`EntryKind::Regular`）；目錄、連結或其他類型回傳 `NotRegular`，不刪除。
   4. 刪除：Linux 與 macOS 用 `unlinkat(P, name, 0)`；Windows 經由第 3 步的 handle 設定 `FileDispositionInfo`。`unlinkat` 不跟隨連結，也不刪除目錄，所以第 3、4 步之間名稱被換成連結時，最多刪除這個連結本身，不會刪除它指向的檔案。
@@ -1475,9 +1479,9 @@ impl<'a> BoundFs<'a> {
     pub fn ensure_private_dir(&self, at: &HomePath) -> Result<(), FsError>;
     pub fn hold_dir(&self, expect: &Observation) -> Result<Box<dyn HeldDir + 'a>, FsError>;
     pub fn append_line(&self, file: &HomePath, line: &str) -> Result<(), FsError>;
-    pub fn prepare<'b>(&'b self, op: FsOp<'b>) -> Result<Box<dyn Prepared + 'b>, FsError>;
+    pub fn prepare<'b>(&'b self, op: FsOp<'b>) -> Result<Box<dyn Prepared<'b> + 'b>, FsError>;
     pub fn raw_temp_name(&self, at: &HomePath) -> HomePath;
-    pub fn remove_temp(&self, parent: &HomePath, dir_id: &PersistentId, name: &str) -> Result<(), FsError>;
+    pub fn remove_temp(&self, parent: Option<&HomePath>, dir_id: &PersistentId, name: &str) -> Result<(), FsError>;
 }
 ```
 
@@ -1753,8 +1757,8 @@ journal 每行登記一個暫存檔，內容是 8 位十六進位的 CRC32、一
 1a2b3c4d {"parent":".config/ghostty","dir_id":{"file_id":"00000000000002f1"},"name":".config.rosamta-tmp.4242.3"}
 ```
 
-- `parent`：暫存檔所在目錄在 home 內的相對路徑。
-- `dir_id`：該目錄的 `PersistentId`，寫法同狀態檔的 `parent`（§5.10）。清理時核對它，目錄被換成別的目錄時不刪除。
+- `parent`：暫存檔所在目錄在 home 內的相對路徑。`""`（空字串）表示 home 根目錄本身，例如 `~/.gitconfig` 的暫存檔，讀入後對應 `remove_temp` 的 `parent` 為 `None`（`HomePath` 不允許空路徑）。
+- `dir_id`：該目錄的 `PersistentId`，寫法同狀態檔的 `parent`（§5.10）。清理時核對它，目錄被換成別的目錄時不刪除；`parent` 為 `""` 時核對 home 目錄的 `PersistentId`。
 - `name`：暫存檔的名稱，必須符合 `^\.[^/]+\.rosamta-tmp\.[0-9]+(\.[0-9]+)?$`，清理時再檢查一次，journal 被改寫成其他名稱時不刪除。
 - CRC32 以 JSON 的位元組計算（crc32fast），用來分辨程序中止時寫到一半的最後一行與其他損毀。
 
