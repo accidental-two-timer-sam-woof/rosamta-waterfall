@@ -88,7 +88,9 @@
 #![deny(clippy::expect_used, clippy::unwrap_used)]
 
 pub mod apply;
+pub mod diag;
 pub mod host;
 pub mod layout;
+pub mod name;
 pub mod path;
 pub mod ports;

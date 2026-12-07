@@ -14,8 +14,10 @@ use syn::{ItemImpl, ItemUse, UseTree};
 /// Each module, its layer, and the modules in the same layer it may use.
 /// A module may always use modules in lower layers.
 const MODULES: &[(&str, u8, &[&str])] = &[
-    ("path", 0, &[]),
+    ("diag", 0, &["name", "path"]),
+    ("name", 0, &[]),
     ("host", 0, &[]),
+    ("path", 0, &["host"]),
     ("layout", 0, &["path"]),
     ("ports", 0, &["path"]),
     ("apply", 3, &[]),
