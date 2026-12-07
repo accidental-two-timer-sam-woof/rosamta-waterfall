@@ -1,11 +1,15 @@
 //! In-memory filesystem with links, permissions, identities, and the
 //! observation checks of SDS §6.3.
 //!
-//! `MemFs` implements all four filesystem ports. Every bound operation
-//! checks its `Observation` in `prepare`, again in `execute`, and walks once
-//! more in `confirm`, failing with `FsErrorKind::Stale` when the tree no
-//! longer matches. Walks never follow links: a link among the parent
-//! directories fails with `FsErrorKind::LinkInPath`.
+//! `MemFs` implements all four filesystem ports. Every bound operation,
+//! reads included, checks its `Observation` in `prepare`, again in
+//! `execute`, and walks once more in `confirm`, failing with
+//! `FsErrorKind::Stale` when the tree no longer matches. `confirm` checks
+//! the identity and, for a regular file, the version (content and mode) of
+//! the result. When the path no longer leads to the held parent, `confirm`
+//! undoes the operation through the held directories and reports
+//! `Applied::Undone` (§6.3 step 5, ASM-06). Walks never follow links: a
+//! link among the parent directories fails with `FsErrorKind::LinkInPath`.
 //!
 //! The setup methods (`write_file`, `mkdir`, `symlink`, ...) change the
 //! tree directly, like another program would, so tests can invalidate an
@@ -82,7 +86,7 @@ enum Walk {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Tree {
     nodes: BTreeMap<u64, Node>,
     next_id: u64,
@@ -362,7 +366,10 @@ impl Tree {
     fn mode_for(&self, mode: &NewMode, existing: Option<u64>) -> u32 {
         match mode {
             NewMode::Declared(mode) => *mode,
-            NewMode::KeepExisting => existing.map_or(0o644, |inode| self.node(inode).mode),
+            // A link taken over gets the default mode, not the link's.
+            NewMode::KeepExisting => existing
+                .filter(|&inode| matches!(self.node(inode).kind, NodeKind::File(_)))
+                .map_or(0o644, |inode| self.node(inode).mode),
             NewMode::Default => 0o644,
             NewMode::Restore(security) => security.mode().unwrap_or(0o644),
         }
@@ -559,6 +566,26 @@ impl MemFs {
         }
     }
 
+    /// Changes the mode of an entry in place; its identity stays the same.
+    pub fn chmod(&self, path: &str, mode: u32) {
+        let mut tree = self.tree.borrow_mut();
+        let inode = Self::lookup(&tree, path).unwrap_or_else(|| panic!("{path}: missing"));
+        if let Some(node) = tree.nodes.get_mut(&inode) {
+            node.mode = mode;
+        }
+        tree.touch(inode, false);
+    }
+
+    /// The target of a symbolic link, without following it.
+    pub fn read_link(&self, path: &str) -> Option<String> {
+        let tree = self.tree.borrow();
+        let inode = Self::lookup(&tree, path)?;
+        match &tree.node(inode).kind {
+            NodeKind::Symlink(target) => Some(target.clone()),
+            _ => None,
+        }
+    }
+
     /// The kind of an entry, without following links.
     pub fn kind(&self, path: &str) -> Option<EntryKind> {
         let tree = self.tree.borrow();
@@ -604,9 +631,134 @@ impl FsIdentity for MemFs {
 
 /// What `confirm` checks after the operation.
 enum Expect {
-    /// The target is this inode.
-    Present(u64),
+    /// The target is this inode and, for a regular file, still has this
+    /// version: the SHA-256 of its content and its mode.
+    Present {
+        inode: u64,
+        version: Option<Version>,
+    },
     Missing,
+}
+
+/// One change made through a held directory, recorded so that `confirm`
+/// can undo it through the same directories (§6.3 step 5, ASM-06).
+#[derive(Debug)]
+enum Change {
+    /// `inode` was linked as `name` in `dir`.
+    Linked { dir: u64, name: String, inode: u64 },
+    /// `inode` was unlinked from `name` in `dir`; `node` is its state then.
+    Unlinked {
+        dir: u64,
+        name: String,
+        inode: u64,
+        node: Node,
+    },
+    /// The mode of `inode` was `mode`.
+    Mode { inode: u64, mode: u32 },
+}
+
+impl Tree {
+    fn expect_present(&self, inode: u64) -> Expect {
+        Expect::Present {
+            inode,
+            version: self.version(inode),
+        }
+    }
+
+    /// Removes `name` from `dir` and keeps the node, even when nothing
+    /// links it any more.
+    fn detach(&mut self, dir: u64, name: &str) -> Option<u64> {
+        let removed = match self.nodes.get_mut(&dir) {
+            Some(Node {
+                kind: NodeKind::Dir(children),
+                ..
+            }) => children.remove(name),
+            _ => None,
+        };
+        if removed.is_some() {
+            self.touch(dir, true);
+        }
+        removed
+    }
+
+    /// Drops `inode` when no directory links it any more.
+    fn collect_garbage(&mut self, inode: u64) {
+        if !self.is_linked(inode) {
+            self.nodes.remove(&inode);
+        }
+    }
+
+    fn link_logged(&mut self, dir: u64, name: &str, inode: u64, log: &mut Vec<Change>) {
+        self.link(dir, name, inode);
+        log.push(Change::Linked {
+            dir,
+            name: name.to_owned(),
+            inode,
+        });
+    }
+
+    fn detach_logged(&mut self, dir: u64, name: &str, log: &mut Vec<Change>) -> Option<u64> {
+        let inode = self.child(dir, name)?;
+        let node = self.node(inode).clone();
+        self.detach(dir, name);
+        log.push(Change::Unlinked {
+            dir,
+            name: name.to_owned(),
+            inode,
+            node,
+        });
+        Some(inode)
+    }
+
+    /// Undoes `changes` in reverse order through the directories they were
+    /// made in, never through a path. Changes nothing and returns `false`
+    /// when a step no longer applies, for example because another program
+    /// replaced the entry the operation wrote.
+    fn undo(&mut self, changes: &[Change]) -> bool {
+        let mut tree = self.clone();
+        for change in changes.iter().rev() {
+            match change {
+                Change::Linked { dir, name, inode } => {
+                    if tree.child(*dir, name) != Some(*inode) {
+                        return false;
+                    }
+                    tree.detach(*dir, name);
+                }
+                Change::Unlinked {
+                    dir,
+                    name,
+                    inode,
+                    node,
+                } => {
+                    if tree.children(*dir).is_none() || tree.child(*dir, name).is_some() {
+                        return false;
+                    }
+                    tree.nodes.entry(*inode).or_insert_with(|| node.clone());
+                    tree.link(*dir, name, *inode);
+                }
+                Change::Mode { inode, mode } => {
+                    let Some(node) = tree.nodes.get_mut(inode) else {
+                        return false;
+                    };
+                    node.mode = *mode;
+                    tree.touch(*inode, false);
+                }
+            }
+        }
+        for change in changes {
+            if let Change::Linked { inode, .. } = change
+                && !tree.is_linked(*inode)
+            {
+                // A directory that gained entries since cannot be removed.
+                if tree.children(*inode).is_some_and(|c| !c.is_empty()) {
+                    return false;
+                }
+                tree.nodes.remove(inode);
+            }
+        }
+        *self = tree;
+        true
+    }
 }
 
 struct Pending<'a> {
@@ -616,91 +768,139 @@ struct Pending<'a> {
 
 enum PendingOp<'a> {
     Fs(FsOp<'a>),
-    Read { at: HomePath, max_bytes: u64 },
+    /// The observation `prepare_read` made, checked again in `execute`.
+    Read {
+        expect: Observation,
+        max_bytes: u64,
+    },
 }
 
-struct Done {
-    tree: Rc<RefCell<Tree>>,
+/// What step 3 did, and what `confirm` needs to check and undo it.
+struct Effect {
     at: HomePath,
     /// The parent chain the result must still be under.
     parents: Vec<FileId>,
     expect: Expect,
     outcome: OpOutcome,
+    /// Empty for a read, which changes nothing.
+    changes: Vec<Change>,
+}
+
+impl Effect {
+    fn new(expect: &Observation, after: Expect, changes: Vec<Change>) -> Self {
+        Self {
+            at: expect.at.clone(),
+            parents: expect.parents.clone(),
+            expect: after,
+            outcome: OpOutcome::new(expect.clone()),
+            changes,
+        }
+    }
+
+    fn applied(&self) -> Applied {
+        if self.changes.is_empty() {
+            Applied::No
+        } else {
+            Applied::Yes
+        }
+    }
+}
+
+struct Done {
+    tree: Rc<RefCell<Tree>>,
+    effect: Effect,
 }
 
 impl<'a> Prepared<'a> for Pending<'a> {
     fn execute(self: Box<Self>) -> Result<Box<dyn Executed + 'a>, FsError> {
-        let mut tree = self.tree.borrow_mut();
-        let done = match self.op {
-            PendingOp::Read { at, max_bytes } => {
-                let expect = tree.observe(&at)?;
-                let (_, inode) = tree.check(&expect)?;
-                let inode = inode.ok_or_else(|| fs_err(FsErrorKind::NotFound, &at))?;
-                let NodeKind::File(data) = &tree.node(inode).kind else {
-                    return Err(fs_err(
-                        FsErrorKind::NotRegular(tree.node(inode).entry_kind()),
-                        &at,
-                    ));
-                };
-                let size = data.len() as u64;
-                if size > max_bytes {
-                    return Err(fs_err(
-                        FsErrorKind::TooLarge {
-                            limit: max_bytes,
-                            size,
-                        },
-                        &at,
-                    ));
-                }
-                let mut outcome = OpOutcome::new(expect.clone());
-                outcome.content = Some(data.clone());
-                (at, expect.parents, Expect::Present(inode), outcome)
+        let Pending { tree, op } = *self;
+        let effect = {
+            let mut guard = tree.borrow_mut();
+            match op {
+                PendingOp::Read { expect, max_bytes } => read(&guard, &expect, max_bytes)?,
+                PendingOp::Fs(op) => execute_op(&mut guard, op)?,
             }
-            PendingOp::Fs(op) => execute_op(&mut tree, op)?,
         };
-        drop(tree);
-        let (at, parents, expect, outcome) = done;
-        Ok(Box::new(Done {
-            tree: self.tree,
-            at,
-            parents,
-            expect,
-            outcome,
-        }))
+        Ok(Box::new(Done { tree, effect }))
     }
 }
 
 impl Executed for Done {
     fn confirm(self: Box<Self>) -> Result<OpOutcome, FsError> {
-        let tree = self.tree.borrow();
-        let now = tree.observe(&self.at)?;
-        let shared = now.parents.len().min(self.parents.len());
-        if now.parents[..shared] != self.parents[..shared] || now.parents.len() < self.parents.len()
-        {
-            // MemFs does not undo through handles: the operation stays applied.
-            return Err(stale(StaleWhat::PathMoved, &self.at).with_applied(Applied::Yes));
-        }
-        let ok = match self.expect {
-            Expect::Present(inode) => now.id() == Some(file_id(inode)),
+        let Done { tree, effect } = *self;
+        let mut tree = tree.borrow_mut();
+        let still_held = |now: &Observation| {
+            now.parents.len() >= effect.parents.len()
+                && now.parents[..effect.parents.len()] == effect.parents[..]
+        };
+        let now = match tree.observe(&effect.at) {
+            Ok(now) if still_held(&now) => now,
+            // The path no longer leads to the held directory: undo through
+            // the held directories (§6.3 step 5, ASM-06).
+            _ => {
+                let applied = match effect.applied() {
+                    Applied::Yes if tree.undo(&effect.changes) => Applied::Undone,
+                    applied => applied,
+                };
+                return Err(stale(StaleWhat::PathMoved, &effect.at).with_applied(applied));
+            }
+        };
+        let ok = match &effect.expect {
+            Expect::Present { inode, version } => {
+                now.id() == Some(file_id(*inode))
+                    && (version.is_none() || now.version() == *version)
+            }
             Expect::Missing => now.kind().is_none(),
         };
         if !ok {
-            return Err(stale(StaleWhat::UnexpectedResult, &self.at));
+            // Not the expected result: leave it alone (§6.3 step 5).
+            return Err(
+                stale(StaleWhat::UnexpectedResult, &effect.at).with_applied(effect.applied())
+            );
         }
-        let mut outcome = self.outcome;
+        let mut outcome = effect.outcome;
         outcome.result = now;
         Ok(outcome)
     }
 }
 
-type Executed4 = (HomePath, Vec<FileId>, Expect, OpOutcome);
-
 fn same_dir(temp: &HomePath, target: &HomePath) -> bool {
     temp.parent() == target.parent()
 }
 
+/// Step 3 of `prepare_read`, after checking its observation again.
+fn read(tree: &Tree, expect: &Observation, max_bytes: u64) -> Result<Effect, FsError> {
+    let at = &expect.at;
+    let (_, inode) = tree.check(expect)?;
+    let inode = inode.ok_or_else(|| fs_err(FsErrorKind::NotFound, at))?;
+    let NodeKind::File(data) = &tree.node(inode).kind else {
+        return Err(fs_err(
+            FsErrorKind::NotRegular(tree.node(inode).entry_kind()),
+            at,
+        ));
+    };
+    let size = data.len() as u64;
+    if size > max_bytes {
+        return Err(fs_err(
+            FsErrorKind::TooLarge {
+                limit: max_bytes,
+                size,
+            },
+            at,
+        ));
+    }
+    let after = Expect::Present {
+        inode,
+        version: expect.version(),
+    };
+    let mut effect = Effect::new(expect, after, Vec::new());
+    effect.outcome.content = Some(data.clone());
+    Ok(effect)
+}
+
 /// §6.3 step 3, after checking `expect` again.
-fn execute_op(tree: &mut Tree, op: FsOp<'_>) -> Result<Executed4, FsError> {
+fn execute_op(tree: &mut Tree, op: FsOp<'_>) -> Result<Effect, FsError> {
+    let mut changes = Vec::new();
     match op {
         FsOp::CreateFile {
             expect,
@@ -719,8 +919,13 @@ fn execute_op(tree: &mut Tree, op: FsOp<'_>) -> Result<Executed4, FsError> {
                 return Err(os_err(at, 18, "temporary file is in another directory"));
             }
             let (dir, existing) = tree.check(expect)?;
+            // A link can be taken over: Backup (hard link), then
+            // ReplaceFile (§4.14). Other kinds are never replaced.
             if let Some(inode) = existing
-                && !matches!(tree.node(inode).kind, NodeKind::File(_))
+                && !matches!(
+                    tree.node(inode).kind,
+                    NodeKind::File(_) | NodeKind::Symlink(_)
+                )
             {
                 return Err(fs_err(
                     FsErrorKind::NotRegular(tree.node(inode).entry_kind()),
@@ -734,18 +939,14 @@ fn execute_op(tree: &mut Tree, op: FsOp<'_>) -> Result<Executed4, FsError> {
                 mode: Some(mode),
             };
             let inode = tree.alloc(NodeKind::File(bytes), mode);
-            if existing.is_some() {
-                tree.unlink(dir, at.file_name());
+            let old = tree.detach_logged(dir, at.file_name(), &mut changes);
+            tree.link_logged(dir, at.file_name(), inode, &mut changes);
+            if let Some(old) = old {
+                tree.collect_garbage(old);
             }
-            tree.link(dir, at.file_name(), inode);
-            let mut outcome = OpOutcome::new(expect.clone());
-            outcome.written = Some(written);
-            Ok((
-                at.clone(),
-                expect.parents.clone(),
-                Expect::Present(inode),
-                outcome,
-            ))
+            let mut effect = Effect::new(expect, tree.expect_present(inode), changes);
+            effect.outcome.written = Some(written);
+            Ok(effect)
         }
         FsOp::DeleteFile { expect, temp } => {
             let at = &expect.at;
@@ -758,25 +959,24 @@ fn execute_op(tree: &mut Tree, op: FsOp<'_>) -> Result<Executed4, FsError> {
                 Some(kind) => return Err(fs_err(FsErrorKind::NotRegular(kind), at)),
                 None => return Err(fs_err(FsErrorKind::NotFound, at)),
             }
-            tree.unlink(dir, at.file_name());
-            let outcome = OpOutcome::new(expect.clone());
-            Ok((at.clone(), expect.parents.clone(), Expect::Missing, outcome))
+            if let Some(old) = tree.detach_logged(dir, at.file_name(), &mut changes) {
+                tree.collect_garbage(old);
+            }
+            Ok(Effect::new(expect, Expect::Missing, changes))
         }
         FsOp::SetMode { expect, mode } => {
             let at = &expect.at;
             let (_, existing) = tree.check(expect)?;
             let inode = existing.ok_or_else(|| fs_err(FsErrorKind::NotFound, at))?;
             if let Some(node) = tree.nodes.get_mut(&inode) {
+                changes.push(Change::Mode {
+                    inode,
+                    mode: node.mode,
+                });
                 node.mode = mode;
             }
             tree.touch(inode, false);
-            let outcome = OpOutcome::new(expect.clone());
-            Ok((
-                at.clone(),
-                expect.parents.clone(),
-                Expect::Present(inode),
-                outcome,
-            ))
+            Ok(Effect::new(expect, tree.expect_present(inode), changes))
         }
         FsOp::CreateDir { expect, private } => {
             let at = &expect.at;
@@ -786,14 +986,8 @@ fn execute_op(tree: &mut Tree, op: FsOp<'_>) -> Result<Executed4, FsError> {
             }
             let mode = if private { 0o700 } else { 0o755 };
             let inode = tree.alloc(NodeKind::Dir(BTreeMap::new()), mode);
-            tree.link(dir, at.file_name(), inode);
-            let outcome = OpOutcome::new(expect.clone());
-            Ok((
-                at.clone(),
-                expect.parents.clone(),
-                Expect::Present(inode),
-                outcome,
-            ))
+            tree.link_logged(dir, at.file_name(), inode, &mut changes);
+            Ok(Effect::new(expect, tree.expect_present(inode), changes))
         }
         FsOp::RemoveDir { expect } => {
             let at = &expect.at;
@@ -811,9 +1005,9 @@ fn execute_op(tree: &mut Tree, op: FsOp<'_>) -> Result<Executed4, FsError> {
                 }
                 Some(_) => {}
             }
-            tree.unlink(dir, at.file_name());
-            let outcome = OpOutcome::new(expect.clone());
-            Ok((at.clone(), expect.parents.clone(), Expect::Missing, outcome))
+            tree.detach_logged(dir, at.file_name(), &mut changes);
+            tree.collect_garbage(inode);
+            Ok(Effect::new(expect, Expect::Missing, changes))
         }
         FsOp::Capture { expect, into } => capture(tree, expect, into, true, 0o600),
         FsOp::Backup { expect, into, copy } => {
@@ -832,24 +1026,13 @@ fn execute_op(tree: &mut Tree, op: FsOp<'_>) -> Result<Executed4, FsError> {
             let (dir, _) = tree.check(expect)?;
             let (backup_dir, backup_inode) = tree.check(backup)?;
             let inode = backup_inode.ok_or_else(|| fs_err(FsErrorKind::NotFound, &backup.at))?;
-            if let Some(Node {
-                kind: NodeKind::Dir(children),
-                ..
-            }) = tree.nodes.get_mut(&backup_dir)
-            {
-                children.remove(backup.at.file_name());
+            tree.detach_logged(backup_dir, backup.at.file_name(), &mut changes);
+            let old = tree.detach_logged(dir, at.file_name(), &mut changes);
+            tree.link_logged(dir, at.file_name(), inode, &mut changes);
+            if let Some(old) = old {
+                tree.collect_garbage(old);
             }
-            if tree.child(dir, at.file_name()).is_some() {
-                tree.unlink(dir, at.file_name());
-            }
-            tree.link(dir, at.file_name(), inode);
-            let outcome = OpOutcome::new(expect.clone());
-            Ok((
-                at.clone(),
-                expect.parents.clone(),
-                Expect::Present(inode),
-                outcome,
-            ))
+            Ok(Effect::new(expect, tree.expect_present(inode), changes))
         }
         FsOp::MoveDir { expect, to } => {
             let (src, existing) = tree.check(expect)?;
@@ -870,22 +1053,9 @@ fn execute_op(tree: &mut Tree, op: FsOp<'_>) -> Result<Executed4, FsError> {
             if occupied.is_some() {
                 return Err(fs_err(FsErrorKind::AlreadyExists, &to.at));
             }
-            if let Some(Node {
-                kind: NodeKind::Dir(children),
-                ..
-            }) = tree.nodes.get_mut(&src)
-            {
-                children.remove(expect.at.file_name());
-            }
-            tree.touch(src, true);
-            tree.link(dst, to.at.file_name(), inode);
-            let outcome = OpOutcome::new(to.clone());
-            Ok((
-                to.at.clone(),
-                to.parents.clone(),
-                Expect::Present(inode),
-                outcome,
-            ))
+            tree.detach_logged(src, expect.at.file_name(), &mut changes);
+            tree.link_logged(dst, to.at.file_name(), inode, &mut changes);
+            Ok(Effect::new(to, tree.expect_present(inode), changes))
         }
         FsOp::RemoveTree { expect, listing } => {
             let at = &expect.at;
@@ -914,19 +1084,21 @@ fn execute_op(tree: &mut Tree, op: FsOp<'_>) -> Result<Executed4, FsError> {
                     Some(p) => current.get(p).copied().unwrap_or(root),
                     None => root,
                 };
-                tree.unlink(parent, name);
+                tree.detach_logged(parent, name, &mut changes);
+                tree.collect_garbage(inode);
             }
             let mut left = BTreeMap::new();
             tree.collect(root, "", &mut left);
-            let mut outcome = OpOutcome::new(expect.clone());
-            outcome.kept = left.keys().cloned().collect();
-            let expect_after = if left.is_empty() {
-                tree.unlink(dir, at.file_name());
+            let after = if left.is_empty() {
+                tree.detach_logged(dir, at.file_name(), &mut changes);
+                tree.collect_garbage(root);
                 Expect::Missing
             } else {
-                Expect::Present(root)
+                tree.expect_present(root)
             };
-            Ok((at.clone(), expect.parents.clone(), expect_after, outcome))
+            let mut effect = Effect::new(expect, after, changes);
+            effect.outcome.kept = left.keys().cloned().collect();
+            Ok(effect)
         }
     }
 }
@@ -939,7 +1111,7 @@ fn capture(
     into: &HomePath,
     copy_content: bool,
     mode: u32,
-) -> Result<Executed4, FsError> {
+) -> Result<Effect, FsError> {
     let (_, existing) = tree.check(expect)?;
     let inode = existing.ok_or_else(|| fs_err(FsErrorKind::NotFound, &expect.at))?;
     let source = tree.node(inode).clone();
@@ -968,26 +1140,23 @@ fn capture(
     } else {
         inode
     };
-    tree.link(dest_dir, into.file_name(), new_inode);
+    let mut changes = Vec::new();
+    tree.link_logged(dest_dir, into.file_name(), new_inode, &mut changes);
     let copy = tree.observe(into)?;
     let sha256 = match &source.kind {
         NodeKind::File(data) => Sha256::digest(data),
         NodeKind::Symlink(target) => Sha256::digest(target.as_bytes()),
         _ => Sha256::digest(&[]),
     };
-    let mut outcome = OpOutcome::new(expect.clone());
-    outcome.captured = Some(CaptureInfo {
-        copy: copy.clone(),
+    let mut effect = Effect::new(&copy, tree.expect_present(new_inode), changes);
+    effect.outcome = OpOutcome::new(expect.clone());
+    effect.outcome.captured = Some(CaptureInfo {
+        copy,
         sha256,
         security: SecurityInfo::unix_mode(source.mode),
         linked: !copy_content,
     });
-    Ok((
-        into.clone(),
-        copy.parents,
-        Expect::Present(new_inode),
-        outcome,
-    ))
+    Ok(effect)
 }
 
 impl FsObserve for MemFs {
@@ -1095,7 +1264,7 @@ impl FsObserve for MemFs {
         Ok(Box::new(Pending {
             tree: Rc::clone(&self.tree),
             op: PendingOp::Read {
-                at: at.clone(),
+                expect: observation,
                 max_bytes,
             },
         }))
@@ -1445,7 +1614,245 @@ mod tests {
         fs.write_file(".config/app.conf", b"decoy");
         let err = executed.confirm().unwrap_err();
         assert_eq!(err.kind, FsErrorKind::Stale(StaleWhat::PathMoved));
-        assert_eq!(fs.read(".config-moved/app.conf").unwrap(), b"new");
+        // Undone through the held directory: the moved directory has the
+        // content from before the operation, and the decoy is untouched.
+        assert_eq!(err.applied, Applied::Undone);
+        assert_eq!(fs.read(".config-moved/app.conf").unwrap(), b"edited");
+        assert_eq!(
+            fs.file_id(".config-moved/app.conf"),
+            seen.id(),
+            "the original file is back, not a copy"
+        );
+        assert_eq!(fs.read(".config/app.conf").unwrap(), b"decoy");
+    }
+
+    /// Runs `op` built from the observation of `at`, moves `.config` away
+    /// between `execute` and `confirm`, and returns the error.
+    fn move_parent_before_confirm(
+        fs: &MemFs,
+        at: &str,
+        op: impl for<'a> FnOnce(&'a Observation, &'a rosamta_core::ports::StagedTemp) -> FsOp<'a>,
+    ) -> FsError {
+        use rosamta_core::diag::Diagnostics;
+        use rosamta_core::ports::{StagedTemp, WriteLock};
+
+        let lock =
+            WriteLock::acquire(fs, &p(".local/state/rosamta"), &mut Diagnostics::new()).unwrap();
+        let bound = lock.bind(fs).unwrap();
+        let temp = StagedTemp::for_tests(bound.raw_temp_name(&p(at)));
+        let seen = fs.inspect(&p(at), Content::Discard).unwrap().observation;
+        let executed = bound.prepare(op(&seen, &temp)).unwrap().execute().unwrap();
+        fs.rename(".config", ".config-moved");
+        fs.mkdir(".config");
+        executed.confirm().unwrap_err()
+    }
+
+    #[test]
+    fn confirm_undoes_each_operation_when_the_parent_moved() {
+        let undone = |err: FsError| {
+            assert_eq!(err.kind, FsErrorKind::Stale(StaleWhat::PathMoved));
+            assert_eq!(err.applied, Applied::Undone);
+        };
+
+        let fs = MemFs::new();
+        fs.mkdir(".config");
+        undone(move_parent_before_confirm(
+            &fs,
+            ".config/new",
+            |expect, temp| FsOp::CreateFile {
+                expect,
+                content: Source::Bytes(b"x"),
+                mode: NewMode::Default,
+                temp,
+            },
+        ));
+        assert_eq!(fs.kind(".config-moved/new"), None);
+
+        let fs = MemFs::new();
+        fs.write_file(".config/old", b"keep");
+        let id = fs.file_id(".config/old");
+        undone(move_parent_before_confirm(
+            &fs,
+            ".config/old",
+            |expect, temp| FsOp::DeleteFile { expect, temp },
+        ));
+        assert_eq!(fs.read(".config-moved/old").unwrap(), b"keep");
+        assert_eq!(fs.file_id(".config-moved/old"), id);
+
+        let fs = MemFs::new();
+        fs.write_file_mode(".config/m", b"m", 0o644);
+        undone(move_parent_before_confirm(&fs, ".config/m", |expect, _| {
+            FsOp::SetMode {
+                expect,
+                mode: 0o600,
+            }
+        }));
+        assert_eq!(fs.mode(".config-moved/m"), Some(0o644));
+
+        let fs = MemFs::new();
+        fs.mkdir(".config");
+        undone(move_parent_before_confirm(&fs, ".config/d", |expect, _| {
+            FsOp::CreateDir {
+                expect,
+                private: true,
+            }
+        }));
+        assert_eq!(fs.kind(".config-moved/d"), None);
+
+        let fs = MemFs::new();
+        fs.mkdir(".config/d");
+        undone(move_parent_before_confirm(&fs, ".config/d", |expect, _| {
+            FsOp::RemoveDir { expect }
+        }));
+        assert_eq!(fs.kind(".config-moved/d"), Some(EntryKind::Directory));
+    }
+
+    #[test]
+    fn capture_is_undone_when_the_parent_moved() {
+        use rosamta_core::diag::Diagnostics;
+        use rosamta_core::ports::WriteLock;
+
+        let fs = MemFs::new();
+        fs.write_file(".config/src", b"s");
+        let lock =
+            WriteLock::acquire(&fs, &p(".local/state/rosamta"), &mut Diagnostics::new()).unwrap();
+        let bound = lock.bind(&fs).unwrap();
+        let seen = fs.inspect(&p(".config/src"), Content::Discard).unwrap();
+        let into = p(".config/src.bak");
+        let executed = bound
+            .prepare(FsOp::Capture {
+                expect: &seen.observation,
+                into: &into,
+            })
+            .unwrap()
+            .execute()
+            .unwrap();
+        assert_eq!(fs.read(".config/src.bak").unwrap(), b"s");
+        fs.rename(".config", ".config-moved");
+        fs.mkdir(".config");
+        let err = executed.confirm().unwrap_err();
+        assert_eq!(err.kind, FsErrorKind::Stale(StaleWhat::PathMoved));
+        assert_eq!(err.applied, Applied::Undone);
+        assert_eq!(fs.kind(".config-moved/src.bak"), None);
+        assert_eq!(fs.read(".config-moved/src").unwrap(), b"s");
+    }
+
+    #[test]
+    fn restore_link_is_undone_when_the_parent_moved() {
+        use rosamta_core::diag::Diagnostics;
+        use rosamta_core::ports::WriteLock;
+
+        let fs = MemFs::new();
+        fs.symlink(".config/app.conf", "../dotfiles/app.conf");
+        fs.mkdir("backup");
+        fs.rename(".config/app.conf", "backup/app.conf");
+        fs.write_file(".config/app.conf", b"managed");
+        let lock =
+            WriteLock::acquire(&fs, &p(".local/state/rosamta"), &mut Diagnostics::new()).unwrap();
+        let bound = lock.bind(&fs).unwrap();
+        let backup = fs.inspect(&p("backup/app.conf"), Content::Discard).unwrap();
+        let file = fs
+            .inspect(&p(".config/app.conf"), Content::Discard)
+            .unwrap();
+        let executed = bound
+            .prepare(FsOp::RestoreLink {
+                backup: &backup.observation,
+                expect: &file.observation,
+            })
+            .unwrap()
+            .execute()
+            .unwrap();
+        assert_eq!(
+            fs.read_link(".config/app.conf").as_deref(),
+            Some("../dotfiles/app.conf")
+        );
+        fs.rename(".config", ".config-moved");
+        fs.mkdir(".config");
+        let err = executed.confirm().unwrap_err();
+        assert_eq!(err.kind, FsErrorKind::Stale(StaleWhat::PathMoved));
+        assert_eq!(err.applied, Applied::Undone);
+        assert_eq!(fs.read(".config-moved/app.conf").unwrap(), b"managed");
+        assert_eq!(fs.file_id(".config-moved/app.conf"), file.observation.id());
+        assert_eq!(
+            fs.read_link("backup/app.conf").as_deref(),
+            Some("../dotfiles/app.conf")
+        );
+    }
+
+    #[test]
+    fn undo_leaves_an_entry_changed_after_the_operation() {
+        use rosamta_core::diag::Diagnostics;
+        use rosamta_core::ports::{StagedTemp, WriteLock};
+
+        let fs = MemFs::new();
+        fs.write_file(".config/app.conf", b"old");
+        let lock =
+            WriteLock::acquire(&fs, &p(".local/state/rosamta"), &mut Diagnostics::new()).unwrap();
+        let bound = lock.bind(&fs).unwrap();
+        let target = p(".config/app.conf");
+        let temp = StagedTemp::for_tests(bound.raw_temp_name(&target));
+        let seen = fs.inspect(&target, Content::Discard).unwrap().observation;
+        let executed = bound
+            .prepare(FsOp::ReplaceFile {
+                expect: &seen,
+                content: Source::Bytes(b"new"),
+                mode: NewMode::KeepExisting,
+                temp: &temp,
+            })
+            .unwrap()
+            .execute()
+            .unwrap();
+        fs.rename(".config", ".config-moved");
+        fs.remove(".config-moved/app.conf");
+        fs.write_file(".config-moved/app.conf", b"theirs");
+        let err = executed.confirm().unwrap_err();
+        assert_eq!(err.kind, FsErrorKind::Stale(StaleWhat::PathMoved));
+        assert_eq!(err.applied, Applied::Yes);
+        assert_eq!(fs.read(".config-moved/app.conf").unwrap(), b"theirs");
+    }
+
+    #[test]
+    fn read_detects_a_file_replaced_after_prepare() {
+        let fs = MemFs::new();
+        fs.write_file("a", b"same");
+        let prepared = fs.prepare_read(&p("a"), 64).unwrap();
+        fs.remove("a");
+        fs.write_file("a", b"same");
+        let err = prepared.execute().err().unwrap();
+        assert_eq!(err.kind, FsErrorKind::Stale(StaleWhat::Identity));
+    }
+
+    #[test]
+    fn replace_file_refuses_special_files() {
+        use rosamta_core::diag::Diagnostics;
+        use rosamta_core::ports::{StagedTemp, WriteLock};
+
+        let fs = MemFs::new();
+        fs.special("fifo", OtherKind::Fifo);
+        let lock =
+            WriteLock::acquire(&fs, &p(".local/state/rosamta"), &mut Diagnostics::new()).unwrap();
+        let bound = lock.bind(&fs).unwrap();
+        let temp = StagedTemp::for_tests(bound.raw_temp_name(&p("fifo")));
+        let seen = fs
+            .inspect(&p("fifo"), Content::Discard)
+            .unwrap()
+            .observation;
+        let err = bound
+            .prepare(FsOp::ReplaceFile {
+                expect: &seen,
+                content: Source::Bytes(b"x"),
+                mode: NewMode::Default,
+                temp: &temp,
+            })
+            .unwrap()
+            .execute()
+            .err()
+            .unwrap();
+        assert_eq!(
+            err.kind,
+            FsErrorKind::NotRegular(EntryKind::Other(OtherKind::Fifo))
+        );
+        assert_eq!(fs.kind("fifo"), Some(EntryKind::Other(OtherKind::Fifo)));
     }
 
     #[test]
