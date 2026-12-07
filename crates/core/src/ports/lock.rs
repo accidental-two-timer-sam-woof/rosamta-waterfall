@@ -125,7 +125,9 @@ impl<'a> BoundFs<'a> {
         self.fs.append_line(&self.proof, file, line)
     }
 
-    pub fn prepare<'b>(&'b self, op: FsOp<'b>) -> Result<Box<dyn Prepared + 'b>, FsError> {
+    /// The result borrows `self`, and through it the [`WriteLock`], until
+    /// [`Executed::confirm`](super::Executed::confirm) returns.
+    pub fn prepare<'b>(&'b self, op: FsOp<'b>) -> Result<Box<dyn Prepared<'b> + 'b>, FsError> {
         self.fs.prepare(&self.proof, op)
     }
 
@@ -134,10 +136,11 @@ impl<'a> BoundFs<'a> {
         self.fs.raw_temp_name(&self.proof, at)
     }
 
-    /// Only `TempJournal` and `RecoveryManager` call this (§11.3).
+    /// Only `TempJournal` and `RecoveryManager` call this (§11.3). `parent`
+    /// is `None` for a temporary file directly in home.
     pub fn remove_temp(
         &self,
-        parent: &HomePath,
+        parent: Option<&HomePath>,
         dir_id: &PersistentId,
         name: &str,
     ) -> Result<(), FsError> {

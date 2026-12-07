@@ -1,7 +1,10 @@
 //! The journal file format and temporary file cleanup (SDS §4.13).
 //!
 //! Each line is an 8-digit hexadecimal CRC32, a space, and a JSON object
-//! with `parent`, `dir_id`, and `name`.
+//! with `parent`, `dir_id`, and `name`. `parent` is `null` when the
+//! temporary file sits directly in home (for example next to
+//! `~/.gitconfig`), and `dir_id` is then the identity of home itself; it is
+//! passed to `BoundFs::remove_temp` as `None`.
 
 use crate::diag::Diagnostics;
 use crate::path::HomePath;

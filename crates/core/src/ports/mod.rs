@@ -111,7 +111,7 @@ pub trait FsObserve {
         &'a self,
         at: &HomePath,
         max_bytes: u64,
-    ) -> Result<Box<dyn Prepared + 'a>, FsError>;
+    ) -> Result<Box<dyn Prepared<'a> + 'a>, FsError>;
 
     /// The three calls of [`FsObserve::prepare_read`] with no
     /// synchronization point between them.
@@ -159,12 +159,13 @@ pub trait FsMutate: FsObserve + FsIdentity {
         line: &str,
     ) -> Result<(), FsError>;
 
-    /// The first of the three calls of a bound operation (§6.3).
+    /// The first of the three calls of a bound operation (§6.3). The
+    /// result borrows `proof`, so it cannot outlive the [`WriteLock`].
     fn prepare<'a>(
         &'a self,
-        proof: &BindProof<'_>,
+        proof: &'a BindProof<'_>,
         op: FsOp<'a>,
-    ) -> Result<Box<dyn Prepared + 'a>, FsError>;
+    ) -> Result<Box<dyn Prepared<'a> + 'a>, FsError>;
 
     /// A temporary name in the same directory as `at`:
     /// `.<name>.rosamta-tmp.<pid>.<seq>` (§5.1). Only `TempJournal` calls
@@ -175,18 +176,27 @@ pub trait FsMutate: FsObserve + FsIdentity {
     /// name and a regular file (without following links), and deletes it.
     /// A name that no longer exists counts as success. Only `TempJournal`
     /// and `RecoveryManager::clean_stale` call it (§11.3).
+    ///
+    /// `parent` is `None` when the temporary file sits directly in home,
+    /// such as the one staged for `~/.gitconfig`; `dir_id` is then the
+    /// identity of home itself.
     fn remove_temp(
         &self,
         proof: &BindProof<'_>,
-        parent: &HomePath,
+        parent: Option<&HomePath>,
         dir_id: &PersistentId,
         name: &str,
     ) -> Result<(), FsError>;
 }
 
 /// Step 3 of a bound operation: the system call.
-pub trait Prepared {
-    fn execute(self: Box<Self>) -> Result<Box<dyn Executed>, FsError>;
+///
+/// `'a` is the borrow of the adapter and, for [`FsMutate::prepare`], of the
+/// [`BindProof`]. The [`Executed`] it returns keeps the same borrow, because
+/// `confirm` may still write to undo the operation: it cannot be called
+/// after the [`WriteLock`] is dropped.
+pub trait Prepared<'a> {
+    fn execute(self: Box<Self>) -> Result<Box<dyn Executed + 'a>, FsError>;
 }
 
 /// Steps 4 and 5 of a bound operation: walk again and check the result.

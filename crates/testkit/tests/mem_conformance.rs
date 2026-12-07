@@ -44,6 +44,11 @@ fn mem_fs_remove_temp_checks_dir_name_and_kind() {
 }
 
 #[test]
+fn mem_fs_remove_temp_in_the_home_root() {
+    conformance::remove_temp_in_the_home_root(MemFs::new);
+}
+
+#[test]
 fn mem_fs_passes_the_whole_suite() {
     conformance::run_all(MemFs::new);
 }
