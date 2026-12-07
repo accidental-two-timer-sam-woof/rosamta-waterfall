@@ -1,0 +1,21 @@
+[workspace]
+members = ["crates/cli", "crates/core", "crates/platform", "crates/testkit"]
+default-members = ["crates/cli"]
+exclude = ["prototypes/pilot"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0-dev"
+edition = "2024"
+rust-version = "1.99"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+rosamta-core = { path = "crates/core" }
+rosamta-testkit = { path = "crates/testkit" }
+clap = { version = "=4.6.7", features = ["derive"] }
+
+[workspace.lints.clippy]
+disallowed_methods = "deny"
+disallowed_types = "deny"
