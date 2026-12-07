@@ -191,7 +191,7 @@ core 的 module 分成四層。依賴只能指向較低的層，或下表「可�
 | 0 | `name` | — | 有格式限制的名稱與 `FieldRef`（§4.1），以及權限位元 `Permissions`（§5.4） | — |
 | 0 | `host` | `HostContext`、`Platform` | 主機資訊與環境變數的快照 | — |
 | 0 | `path` | 目標路徑的型別 | `~` 與環境變數的展開、home 內的相對路徑、路徑比較（§6） | `host` |
-| 0 | `ports` | `FileSystem`、`FileInspection` | 檔案系統的四個 trait：唯讀的 `FsObserve`、探測鎖定的 `FsLockProbe`、取得鎖定的 `FsLockAcquire`、寫入的 `FsMutate`（§4.10），以及它們使用的檔案身分、類型、內容指紋與目錄 handle；鎖定 `WriteLock`、實例編號 `InstanceToken`、綁定 `BoundFs` 與 `BindProof`；已登記的暫存檔名稱 `StagedTemp`；`GitClient` trait（§4.16）；測試接縫 `SyncHook` trait（§8.2） | `diag`、`path` |
+| 0 | `ports` | `FileSystem`、`FileInspection` | 檔案系統的四個 trait：唯讀的 `FsObserve`、探測鎖定的 `FsLockProbe`、取得鎖定的 `FsLockAcquire`、寫入的 `FsMutate`（§4.10），以及它們使用的檔案身分、類型、內容指紋與目錄 handle；鎖定 `WriteLock`、實例編號 `InstanceToken`、綁定 `BoundFs` 與 `BindProof`；已登記的暫存檔名稱 `StagedTemp`；`GitClient` trait 與它接收的已檢查位址 `RepoUrl`（§4.16）；測試接縫 `SyncHook` trait（§8.2） | `diag`、`path` |
 | 0 | `layout` | `Layout` | 程式使用的位置（§5.1）與保留位置（§5.2） | `diag`、`host`、`path` |
 | 1 資料 | `config` | `ConfigLoader`、`EffectiveConfig`、`Manifest`、`OutputDefinition`、`ModuleDecl`、`FieldDecl`、`Assignment`、`Profile`、`ProfileRule`、`LocalSettings`、`TemplateRef` | 讀取四種設定檔與內建資源，合併內建輸出與覆寫（§5.3–§5.9） | 第 0 層 |
 | 1 | `docedit` | `TomlEditor` | 保留格式的 TOML 編輯（§5.3） | `diag` |
@@ -1961,9 +1961,27 @@ C4 的 `preview` 與 `apply` 分開，只有套用要求 `&WriteLock`。`ApplySe
 **介面**：`GitClient` 在 `ports`，其餘在 `init`。
 
 ```rust
+/// 已檢查的遠端位址（IF-012）。欄位私有，只能經由 parse 建立，所以不含帳號密碼或權杖。
+pub struct RepoUrl(String);
+impl RepoUrl {
+    pub fn parse(raw: &str) -> Result<RepoUrl, RepoUrlError>;
+    pub fn as_str(&self) -> &str;
+}
+impl Display for RepoUrl { /* 原文；合法的位址不含機密，可以直接顯示 */ }
+
+pub enum RepoUrlError {
+    Empty,
+    ControlOrWhitespace,   // 含控制字元或空白
+    UnsupportedScheme,     // 不是 https://、ssh:// 或 SCP 形式，例如 file://、ext::、本機路徑
+    CredentialsInUrl,      // https:// 的 userinfo；ssh:// 與 SCP 的密碼、斜線或以 - 開頭的使用者名稱
+    InvalidHost,           // host 為空、以 - 開頭或含 /
+    InvalidPort,           // 不是 1–65535 的十進位整數
+    InvalidPath,           // https:// 含 ? 或 #，或缺少路徑
+}
+
 pub trait GitClient {
     /// 在 dest 中 clone url。dest 是持有中的空目錄（§4.10）。不讀取標準輸入，不詢問使用者。
-    fn clone_into(&self, url: &str, dest: &dyn HeldDir) -> Result<(), GitError>;
+    fn clone_into(&self, url: &RepoUrl, dest: &dyn HeldDir) -> Result<(), GitError>;
 }
 pub enum GitError {
     NotFound,                                       // 找不到 git 執行檔
@@ -1982,7 +2000,7 @@ impl<'a> InitializationService<'a> {
 }
 
 pub struct InitializationRequest {
-    pub repo: Option<String>,                 // 遠端 repo 的位址（IF-012）
+    pub repo: Option<String>,                 // 遠端 repo 的位址，第 3 步以 RepoUrl::parse 檢查（IF-012）
     pub source: Option<PathBuf>,              // 絕對路徑（FR-INI-005）；相對路徑由執行檔轉換
     pub tags: Vec<Tag>,                       // FR-INI-006
     pub values: Vec<(FieldRef, RawValue)>,    // FR-INI-006；文字轉成 RawValue 的規則見 §9.2
@@ -1997,16 +2015,37 @@ pub struct InitializationResult {
 }
 ```
 
-C4 的 `GitClient.clone_into` 接收從持有目錄衍生的 `dest`。暫存目錄由 `InitializationService` 經由 `BoundFs` 建立並持有，才能依 §6.3 記下身分、在 clone 期間限制 git 的寫入位置，並在 clone 後核對；`GitClient` 只執行 git。
+C4 的 `GitClient.clone_into` 接收字串位址與從持有目錄衍生的 `dest`；這裡改為接收 `RepoUrl`，未檢查的字串在型別上交不到 git。暫存目錄由 `InitializationService` 經由 `BoundFs` 建立並持有，才能依 §6.3 記下身分、在 clone 期間限制 git 的寫入位置，並在 clone 後核對；`GitClient` 只執行 git。
 
-platform 的實作以 `std::process` 執行 git。Linux 與 macOS 在子程序 exec 之前以 `pre_exec` 呼叫 `fchdir`，進入 `WorkDir::Fd` 的目錄，再執行 `git clone -- <url> .`：git 以工作目錄的實際位置解析 `.`，clone 開始前路徑上的目錄被換成連結，git 仍寫入持有的目錄（ASM-22）。Windows 沒有以 handle 指定工作目錄的方式，執行 `git clone -- <url> <dest>`，由 `HeldDir` 在 clone 期間持有 home 到暫存目錄的每一層，替換被擋下（ASM-08）。`--` 避免以 `-` 開頭的位址被當成選項；標準輸入接到空裝置，設定 `GIT_TERMINAL_PROMPT=0`、`GCM_INTERACTIVE=never` 與 `SSH_ASKPASS_REQUIRE=never`，git 需要帳號密碼時直接失敗，不等待輸入，也不開啟登入視窗（FR-INI-006、§9.8）。SSH 使用使用者既有的金鑰與設定（AS-4）。
+**位址的檢查**（`RepoUrl::parse`）：只接受 `https://`、`ssh://` 與 SCP 形式（`user@host:path`），拒絕 `file://`、`ext::`、本機路徑，以及含控制字元或空白的位址。
+
+- `https://` 一律拒絕 userinfo、`?` 與 `#`。`https://<權杖>@host/…` 與 `?token=…` 會讓權杖出現在 `.git/config`、診斷與程序列表中；拒絕後改用 credential helper 或 SSH agent，合法的位址因此不含機密，可以原樣顯示。
+- `ssh://` 與 SCP 形式只允許使用者名稱（例如 `git@host:path`），拒絕密碼、使用者名稱中的 `/` 與 `%2f`，以及以 `-` 開頭的使用者名稱或 host：後者會被 ssh 當成選項（`-oProxyCommand=…`）。SCP 形式的 host 不得含 `/`，`a@b/c:d` 會被 git 當成本機路徑。
+- 連接埠必須是 1–65535 的十進位整數。
+
+`CredentialsInUrl` 回報 `init.url-credentials`，其他回報 `init.url-invalid`，兩者都在第 3 步任何寫入之前。git 的命令列另加 `-c transfer.credentialsInUrl=die`，git 2.37 以上會再擋一次。
+
+**git 子程序**：platform 的實作以 `std::process` 執行 git，啟動前把 `git` 解析成絕對路徑，拒絕位於目前工作目錄或來源目錄內的執行檔。
+
+- 環境變數先 `env_clear()`，再只放回白名單：`PATH`、`HOME`、`USERPROFILE`、`SSH_AUTH_SOCK`、`LANG`、`HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`（含小寫），以及 credential helper 需要的變數：Linux 與 macOS 的 `DBUS_SESSION_BUS_ADDRESS`、`XDG_RUNTIME_DIR`、`XDG_CONFIG_HOME`、`GIT_CONFIG_GLOBAL`，Windows 的 `SYSTEMROOT`、`COMSPEC`、`APPDATA`、`LOCALAPPDATA`、`TEMP`、`TMP`、`USERNAME`、`PROGRAMDATA`。`GIT_DIR`、`GIT_WORK_TREE`、`GIT_SSH_COMMAND`、`GIT_CONFIG_PARAMETERS` 等不在白名單中，因此被清除。
+- 白名單的比對依平台：Windows 的環境變數名稱不分大小寫，以 ASCII 不分大小寫比對，`Path`、`SystemRoot`、`ComSpec`、`ProgramData` 都保留，而且每個名稱只保留一份；Linux 與 macOS 區分大小寫。比對方式以 `EnvNameCase`（`Sensitive`、`Insensitive`）表示，三平台的 CI 都能測試兩種方式。
+- 另外設定 `GIT_TERMINAL_PROMPT=0`、`GCM_INTERACTIVE=never`、`SSH_ASKPASS_REQUIRE=never` 與 `GIT_LFS_SKIP_SMUDGE=1`，標準輸入接到空裝置：git 需要帳號密碼時直接失敗，不等待輸入，也不開啟登入視窗（FR-INI-006、§9.8）。SSH 使用使用者既有的金鑰與設定（AS-4）。
+- 每次呼叫都加上固定的 `-c`：`protocol.allow=never`、`protocol.https.allow=always`、`protocol.ssh.allow=always`、`core.hooksPath=<空的私有目錄>`、`init.templateDir=`、`core.fsmonitor=false`、`transfer.credentialsInUrl=die`。
+
+**clone 的三個步驟**：遠端 repo 的 `.gitattributes` 可以為檔案指定 `filter`，checkout 時 git 會執行使用者全域設定或 `includeIf` 條件設定中對應的 filter 程式。rosamta 不列舉 filter driver，而是在產生工作樹之前停用所有 filter，適用所有 git 版本：
+
+1. `git clone --no-checkout --no-recurse-submodules -- <url> .`：只取得 repo，不產生工作樹。
+2. 以 `HeldDir::work_dir()` 為起點建立 `.git/info/`（`init.templateDir=` 讓它不存在），寫入 `.git/info/attributes`，內容為 `* -filter`：Linux 與 macOS 以持有的 fd 呼叫 `mkdirat`、`openat(O_CREAT | O_EXCL | O_NOFOLLOW)`，Windows 經由持有中的路徑。這一步由 platform 的 `GitClient` 實作完成，`HeldDir` 不另加寫入方法。`info/attributes` 的優先順序最高，蓋過 repo 中所有的 `.gitattributes` 與 `core.attributesFile`。
+3. `git checkout -f HEAD`：在同一個暫存目錄、以同一組環境變數產生工作樹，此時沒有任何 filter 會執行。
+
+三個步驟都在持有的暫存目錄中執行。Linux 與 macOS 在子程序 exec 之前以 `pre_exec` 呼叫 `fchdir`，進入 `WorkDir::Fd` 的目錄：git 以工作目錄的實際位置解析 `.`，clone 開始前路徑上的目錄被換成連結，git 仍寫入持有的目錄（ASM-22）。Windows 沒有以 handle 指定工作目錄的方式，以暫存目錄的路徑作為工作目錄，由 `HeldDir` 在三個步驟期間持有 home 到暫存目錄的每一層，替換被擋下（ASM-08）。`--` 避免以 `-` 開頭的位址被當成選項。git 的標準錯誤過濾控制字元，截斷到 8 KiB，才放進 `GitError::Failed`（FR-INI-010）。
 
 **流程**：
 
 1. 依 `Layout::config_dir` 與 `load_local` 讀取既有的本機設定。來源目錄依序取 `req.source`、本機設定的 `source`、預設位置（§5.1），以 `Layout::with_source` 建立 `Layout`。
 2. 依 §5.2 檢查：三個目錄都不等於 home，彼此的位置鍵沒有 `Same`、`Ancestor` 或 `Descendant` 的關係，路徑中沒有連結。
 3. 準備來源目錄：
-   - 指定了 `repo`：來源目錄的位置不得存在，包括空目錄，否則失敗，不改動任何檔案（FR-INI-009）；空目錄的提示是先刪除它。該位置旁邊有 `.<名稱>.rosamta-tmp.*` 的項目時也失敗，不改動任何檔案，回報 `init.staging-exists`，列出它們的位置，由使用者確認內容後自行刪除再重試。這些項目可能是程序中止後的殘留，也可能是先前回報 `init.stale` 或 `init.rollback-kept` 時保留的目錄；從名稱分辨不出來，所以不自動刪除。建立不存在的上層目錄，在同一個目錄以 `CreateDir` 建立暫存目錄，以 `hold_dir` 持有它，到達 `BeforeOperation`（`SourceClone`），呼叫 `clone_into`。`clone_into` 回傳後，不論 git 成功與否，先以 `HeldDir::recheck` 確認路徑仍通往持有的暫存目錄；git 成功時再以 `list_tree` 記下暫存目錄的清單（第 5 步使用），以 `MoveDir` 移到正式位置（§6.3），同步點為 `SourceMoveIn`。`recheck` 失敗時，表示 Linux 或 macOS 上其他程式在 clone 前後搬移或替換了路徑上的目錄，暫存目錄與 git 寫入的檔案可能在 home 外：不刪除它們，回報 `init.stale`，列出暫存目錄原本的位置，說明 git 寫入的檔案可能位於 home 外（SRS 3.5 節 DC-002 的適用範圍）；git 也失敗時，診斷另附 git 的 exit status 與錯誤訊息。git 失敗時也要先核對，因為暫存目錄可能在 clone 期間被搬到 home 外，git 才失敗，這時刪除暫存目錄會刪到 home 外的檔案。`recheck` 通過，而 git 或之後的步驟失敗時，以 `list_tree` 取得暫存目錄目前的清單，再以 `RemoveTree` 刪除暫存目錄，並刪除本次建立、仍是空的上層目錄，回報 repo 的位址與原因，不建立本機設定（FR-INI-010）。
+   - 指定了 `repo`：先以 `RepoUrl::parse` 檢查位址，失敗時回報 `init.url-credentials` 或 `init.url-invalid`，不改動任何檔案。來源目錄的位置不得存在，包括空目錄，否則失敗，不改動任何檔案（FR-INI-009）；空目錄的提示是先刪除它。該位置旁邊有 `.<名稱>.rosamta-tmp.*` 的項目時也失敗，不改動任何檔案，回報 `init.staging-exists`，列出它們的位置，由使用者確認內容後自行刪除再重試。這些項目可能是程序中止後的殘留，也可能是先前回報 `init.stale` 或 `init.rollback-kept` 時保留的目錄；從名稱分辨不出來，所以不自動刪除。建立不存在的上層目錄，在同一個目錄以 `CreateDir` 建立暫存目錄，以 `hold_dir` 持有它，到達 `BeforeOperation`（`SourceClone`），呼叫 `clone_into`。`clone_into` 回傳後，不論 git 成功與否，先以 `HeldDir::recheck` 確認路徑仍通往持有的暫存目錄；git 成功時再以 `list_tree` 記下暫存目錄的清單（第 5 步使用），以 `MoveDir` 移到正式位置（§6.3），同步點為 `SourceMoveIn`。`recheck` 失敗時，表示 Linux 或 macOS 上其他程式在 clone 前後搬移或替換了路徑上的目錄，暫存目錄與 git 寫入的檔案可能在 home 外：不刪除它們，回報 `init.stale`，列出暫存目錄原本的位置，說明 git 寫入的檔案可能位於 home 外（SRS 3.5 節 DC-002 的適用範圍）；git 也失敗時，診斷另附 git 的 exit status 與錯誤訊息。git 失敗時也要先核對，因為暫存目錄可能在 clone 期間被搬到 home 外，git 才失敗，這時刪除暫存目錄會刪到 home 外的檔案。`recheck` 通過，而 git 或之後的步驟失敗時，以 `list_tree` 取得暫存目錄目前的清單，再以 `RemoveTree` 刪除暫存目錄，並刪除本次建立、仍是空的上層目錄，回報 repo 的位址與原因，不建立本機設定（FR-INI-010）。
    - 沒有指定 `repo`：來源目錄不存在時建立它；`manifest.toml` 不存在時以 `CreateFile` 建立空的 manifest（FR-INI-002）。既有的檔案不改動。
 4. 合併本機設定（FR-INI-008）：以 `TomlEditor` 解析既有的 `local.toml`（不存在時從空文字開始），只修改這次指定的值：
    - `req.source` 有值時，寫入 `source`，以 `~/` 開頭、以 `/` 分隔。
@@ -2036,6 +2075,8 @@ platform 的實作以 `std::process` 執行 git。Linux 與 macOS 在子程序 e
 
 | 代碼 | 情況 |
 | --- | --- |
+| `init.url-credentials` | 位址含帳號、密碼或權杖：`https://` 的 userinfo，或 `ssh://`、SCP 形式的密碼；提示改用 credential helper 或 SSH agent（IF-012） |
+| `init.url-invalid` | 位址不是 `https://`、`ssh://` 或 SCP 形式，或 host、連接埠、路徑不合法（IF-012） |
 | `init.source-exists` | 指定遠端時，來源目錄的位置已存在（FR-INI-009） |
 | `init.layout` | 三個目錄互相包含、等於 home，或路徑中有連結（§5.2） |
 | `init.staging-exists` | 指定遠端時，來源目錄的位置旁邊有 `.<名稱>.rosamta-tmp.*` 的項目；列出它們的位置，不刪除（第 3 步） |
@@ -2047,7 +2088,7 @@ platform 的實作以 `std::process` 執行 git。Linux 與 macOS 在子程序 e
 | `init.concurrent-edit` | 本機設定在初始化期間被修改 |
 | `config.mixed-line-endings`、`config.syntax` | 既有的本機設定無法編輯（§4.7） |
 
-**隱藏的設計決定**：暫存目錄的命名與清理；來源目錄移入的方式；本機設定的合併規則；git 的呼叫方式與環境變數。
+**隱藏的設計決定**：暫存目錄的命名與清理；來源目錄移入的方式；本機設定的合併規則；git 的呼叫方式、`-c` 設定、clone 的三個步驟與環境變數的白名單。
 
 ## 5. 資料與檔案格式
 
@@ -2587,7 +2628,8 @@ Windows 的目錄 handle 擋下了改名（ASM-08），步驟 4 是多一層保�
 
 - manifest 與本機設定的修改用「取代」，被取代的必須是讀取時的版本。使用者在指令執行期間以編輯器修改了檔案時，指令回報失敗，保留使用者的版本。原本不存在的本機設定用「建立」。
 - 納入管理的來源副本用「建立」。預定位置在最後一次確認後才被占用時，依 §5.4 改用下一個名稱。寫入順序是先建立副本、再修改 manifest；manifest 修改失敗時刪除本次建立的副本。
-- 初始化取得遠端來源時，先 clone 到正式位置所在目錄中的 `.<名稱>.rosamta-tmp.<程序編號>.<序號>/`，確保與正式位置在同一個檔案系統，再以不覆蓋的方式把整個目錄改名到正式位置：Linux 用 `renameat2(RENAME_NOREPLACE)`，macOS 用 `renameatx_np(RENAME_EXCL)`，Windows 用不指定取代的 `MoveFileExW`（ASM-16）。git 的寫入不經由 rosamta 的 handle，改以下列方式限制在暫存目錄內（ASM-22，pilot P7）：Linux 與 macOS 以 `fchdir` 進入持有的暫存目錄後執行 `git clone -- <url> .`；Windows 在 clone 期間持有 home 到暫存目錄的每一層，不含 `FILE_SHARE_DELETE`（ASM-08）。clone 結束後，不論 git 成功與否，依步驟 4 確認路徑仍通往持有的暫存目錄。Linux 與 macOS 上仍有兩種情況：最後一次核對之後，暫存目錄或它的上層被整個搬到 home 外時，clone 寫入搬出去的目錄（同 ASM-06）；clone 進行中路徑上的目錄被換成連結時，git 已改用絕對路徑，之後的寫入可能經由連結落在 home 外。clone 後核對時路徑仍是改變後的狀態，兩者才會被發現，依 §4.16 回報，不刪除可能在 home 外的檔案。路徑在核對之前被還原時，核對通過，初始化依 git 的結果繼續：目錄被換成連結的期間，git 經由連結寫入的檔案可能留在 home 外，rosamta 無法發現。Linux 與 macOS 無法阻止其他程式替換路徑上的目錄，這個情況不另外處理。SRS 3.5 節把這些情況列入 DC-002 的適用範圍（SRS 1.4 版）。
+- 初始化在 clone 與 checkout 之間寫入的 `.git/info/attributes`，以持有的暫存目錄為起點建立，不跟隨連結（§4.16）。它與 git 寫入的檔案一樣，位置由持有的暫存目錄限制，不另外記錄觀測。
+- 初始化取得遠端來源時，先 clone 到正式位置所在目錄中的 `.<名稱>.rosamta-tmp.<程序編號>.<序號>/`，確保與正式位置在同一個檔案系統，再以不覆蓋的方式把整個目錄改名到正式位置：Linux 用 `renameat2(RENAME_NOREPLACE)`，macOS 用 `renameatx_np(RENAME_EXCL)`，Windows 用不指定取代的 `MoveFileExW`（ASM-16）。git 的寫入不經由 rosamta 的 handle，改以下列方式限制在暫存目錄內（ASM-22，pilot P7）：Linux 與 macOS 以 `fchdir` 進入持有的暫存目錄後，依序執行 `git clone --no-checkout -- <url> .`、寫入 `.git/info/attributes`、`git checkout -f HEAD`（§4.16）；Windows 在三個步驟期間持有 home 到暫存目錄的每一層，不含 `FILE_SHARE_DELETE`（ASM-08）。clone 結束後，不論 git 成功與否，依步驟 4 確認路徑仍通往持有的暫存目錄。Linux 與 macOS 上仍有兩種情況：最後一次核對之後，暫存目錄或它的上層被整個搬到 home 外時，clone 寫入搬出去的目錄（同 ASM-06）；clone 進行中路徑上的目錄被換成連結時，git 已改用絕對路徑，之後的寫入可能經由連結落在 home 外。clone 後核對時路徑仍是改變後的狀態，兩者才會被發現，依 §4.16 回報，不刪除可能在 home 外的檔案。路徑在核對之前被還原時，核對通過，初始化依 git 的結果繼續：目錄被換成連結的期間，git 經由連結寫入的檔案可能留在 home 外，rosamta 無法發現。Linux 與 macOS 無法阻止其他程式替換路徑上的目錄，這個情況不另外處理。SRS 3.5 節把這些情況列入 DC-002 的適用範圍（SRS 1.4 版）。
 
 ### 6.4 檔案的寫入與權限
 
@@ -2994,7 +3036,7 @@ IF-001 的每項操作是 `rosamta` 的一個子指令。預覽、摘要與套�
 
 | 參數 | `InitializationRequest` | 需求 |
 | --- | --- | --- |
-| `<repo>` | `repo`：HTTPS 或 SSH 位址，原樣交給 git | IF-012 |
+| `<repo>` | `repo`：HTTPS 或 SSH 位址，以 `RepoUrl::parse` 檢查後交給 git（§4.16） | IF-012 |
 | `--source <目錄>` | `source` | FR-INI-005 |
 | `--tag <標籤>`（可重複） | `tags` | FR-INI-006 |
 | `--set <模組>.<欄位>=<值>`（可重複） | `values` | FR-INI-006 |
@@ -3228,7 +3270,7 @@ JSON 的型別定義在執行檔的 `output::json`（§9.10），由 core 的型
 ### 9.8 不等待輸入與網路
 
 - 沒有任何子指令讀取標準輸入（USE-001）。`std::io::stdin` 列在所有 crate 的 clippy `disallowed-methods` 中（§11）。輸出不經過分頁程式，因為分頁程式在終端機中會等待按鍵。
-- 初始化呼叫 git 時，標準輸入接到空裝置，並設定 `GIT_TERMINAL_PROMPT=0`（§4.16）。另外設定 `GCM_INTERACTIVE=never` 與 `SSH_ASKPASS_REQUIRE=never`：Windows 的 Git Credential Manager 會開啟登入視窗，ssh 在沒有終端機時可能改用 askpass 程式，兩者都會等待使用者。ssh 在終端機中詢問金鑰密碼時讀的是終端機，不是標準輸入；rosamta 不覆寫使用者的 `core.sshCommand`，SSH 沿用使用者既有的設定（AS-4）。
+- 初始化呼叫 git 時，標準輸入接到空裝置，環境變數只保留 §4.16 的白名單，並設定 `GIT_TERMINAL_PROMPT=0`（§4.16）。另外設定 `GCM_INTERACTIVE=never` 與 `SSH_ASKPASS_REQUIRE=never`：Windows 的 Git Credential Manager 會開啟登入視窗，ssh 在沒有終端機時可能改用 askpass 程式，兩者都會等待使用者。ssh 在終端機中詢問金鑰密碼時讀的是終端機，不是標準輸入；rosamta 不覆寫使用者的 `core.sshCommand`，SSH 沿用使用者既有的設定（AS-4）。
 - 除了初始化的 `GitClient`，執行檔與 core 都不建立網路連線（IF-013、§3.1）。執行檔也以 clippy 禁用 `std::net` 的型別（§11）。
 
 ### 9.9 說明與格式說明
@@ -3391,6 +3433,7 @@ core 另外啟用 `clippy::unwrap_used` 與 `clippy::expect_used`（§11.1）。
 | D9 | `GitClient` 定義在第 3 層的 `init`，由 platform 實作，platform 因此依賴第 3 層；`InitializationService` 依賴具體的 `ApplyService`，第一次套用又重新讀取剛寫入的本機設定；`SyncHook` 被歸為 Observer | 依賴方向、DIP、命名 | `GitClient` 移到 `ports`；新增 `ApplyUseCase::apply_with_layout`，初始化傳入已驗證的 `Layout`；`SyncHook` 改稱 Test Seam（§3.2、§4.15、§4.16、§10.1；SDS W-3） |
 | D10 | 管理與初始化寫入來源目錄時，暫存檔沒有登記，中止後留在使用者的 git 工作樹中，`clean_stale` 只能以名稱掃描狀態目錄與設定目錄；暫存檔名稱也可以不經 journal 取得 | 資訊隱藏、conceptual integrity | 新增第 2 層的 `TempJournal`，作為 `StagedTemp` 唯一的發行者，套用、管理與初始化共用；journal 每行有 `dir_id`、嚴格的名稱與 CRC32。拒絕在 `clean_stale` 重做 `forget` 等高層操作：那會讓第 2 層依賴 `docedit` 與 `manage`，也讓 `apply` 修改來源目錄；中斷的停止管理改由 §4.12 的 `forget_pending` 列保留目標（§4.8、§4.11–§4.13、§6.5；SDS W-4） |
 | D11 | `Layout`、`Resolved` 的欄位公開，其他 module 能以 struct literal 建立未檢查的值；欄位查詢以陣列索引表示 Profile 條件，插入條件後索引全變；`ApplyPlan::state()` 把內部的 `LoadedState` 交給 CLI；三值的 `ApplyOutcome` 混合了不同的失敗，exit code 的對應寫在執行檔；指定處理方式的路徑打錯時只有警告 | 封裝、Demeter、conceptual integrity | 欄位改為私有；Profile 規則新增可選的 `id` 並檢查重複，`ValueSource::rule` 改為 `RuleId`；移除 `ApplyPlan::state()`，改由 `ApprovedPlan::state_base()`（`pub(crate)`）提供；`ApplyOutcome` 改為七個值並由 core 提供 `exit_code()`；分開 `choices.unknown-target`（錯誤）與 `choices.no-conflict`（警告）（§4.3、§4.4、§4.12、§4.14、§5.7、§9.6、§9.7；SDS W-5） |
+| D12 | 遠端位址以字串原樣交給 git：`https://<權杖>@host` 會把權杖寫進 `.git/config` 與診斷，以 `-` 開頭的 SSH 使用者名稱會被當成選項；git 子程序繼承全部環境變數，`GIT_DIR`、`GIT_SSH_COMMAND` 可改變它的行為；clone 時會執行遠端 `.gitattributes` 指定的 filter 程式 | 封裝、最小權限 | 新增 `ports` 的 `RepoUrl`，`GitClient` 只接收它；git 子程序先清除環境變數，再依平台的大小寫規則放回白名單；clone 改為 `--no-checkout`、寫入 `info/attributes`、`checkout` 三步（§4.16、§6.3；SDS W-6） |
 
 接受、不修改的問題：
 
@@ -3524,7 +3567,7 @@ DC-002 的驗收（記錄初始化並套用時建立與修改的所有檔案）�
 | IF-009 | 只在串流連接終端機時加上色彩 | §9.5 |
 | IF-010 | TOML 設定檔：UTF-8、支援註解 | §2.2、§5.3 |
 | IF-011 | platform 的 `host` 收集 `HostContext` | §3.3、§4.1 |
-| IF-012 | `GitClient` 呼叫系統的 `git`，位址原樣交給 git | §2.1、§4.16、§9.2 |
+| IF-012 | `RepoUrl` 只接受 HTTPS 與 SSH 位址；`GitClient` 呼叫系統的 `git` | §2.1、§4.16、§9.2 |
 | IF-013 | 只有 `GitClient` 對外連線；clippy 禁用 `std::net` | §3.1、§9.8、§11.3 |
 
 **3.2.1 模組**

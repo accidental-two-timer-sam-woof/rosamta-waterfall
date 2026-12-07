@@ -59,7 +59,7 @@ flowchart TB
         name["name"]
         host["host"]
         path["path"]
-        ports["ports<br/>檔案系統 trait、GitClient、<br/>WriteLock、BoundFs、SyncHook"]
+        ports["ports<br/>檔案系統 trait、GitClient、RepoUrl、<br/>WriteLock、BoundFs、SyncHook"]
         layout["layout"]
     end
 
@@ -861,7 +861,7 @@ classDiagram
 
 ## 9. 詳細類別圖 D7：初始化
 
-對應 §4.16。`GitClient` 定義在 `ports`，只把 repo clone 到 `InitializationService` 經由 `BoundFs` 建立的暫存目錄。第一次套用經由 `ApplyUseCase::apply_with_layout`，傳入已驗證的 `Layout`，實作是 `ApplyService`。
+對應 §4.16。`GitClient` 定義在 `ports`，只把 repo clone 到 `InitializationService` 經由 `BoundFs` 建立的暫存目錄。`GitClient` 只接收 `RepoUrl`，它只能經由 `parse` 建立，不含帳號密碼或權杖。platform 的實作以環境變數白名單執行 git，clone 分成 `--no-checkout`、寫入 `info/attributes`、`checkout` 三步。第一次套用經由 `ApplyUseCase::apply_with_layout`，傳入已驗證的 `Layout`，實作是 `ApplyService`。
 
 ```mermaid
 classDiagram
@@ -884,7 +884,21 @@ classDiagram
     }
     class GitClient {
         <<interface>>
-        +clone_into(url, dest HeldDir) Result
+        +clone_into(url RepoUrl, dest HeldDir) Result
+    }
+    class RepoUrl {
+        +parse(raw)$ Result~RepoUrl, RepoUrlError~
+        +as_str() str
+    }
+    class RepoUrlError {
+        <<enumeration>>
+        Empty
+        ControlOrWhitespace
+        UnsupportedScheme
+        CredentialsInUrl
+        InvalidHost
+        InvalidPort
+        InvalidPath
     }
     class ApplyUseCase {
         <<interface>>
@@ -904,6 +918,9 @@ classDiagram
     InitializationService ..> InitializationRequest
     InitializationService ..> InitializationResult : 產生
     InitializationService ..> GitClient : clone
+    InitializationService ..> RepoUrl : 檢查 repo
+    GitClient ..> RepoUrl
+    RepoUrl ..> RepoUrlError : parse 失敗
     InitializationService ..> FsMutate : 持有
     InitializationService ..> BoundFs : 暫存目錄、移入、本機設定
     InitializationService ..> TempJournal : manifest、本機設定的暫存檔
