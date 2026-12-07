@@ -9,9 +9,9 @@
 use rosamta_core::diag::{Diagnostics, codes};
 use rosamta_core::path::HomePath;
 use rosamta_core::ports::{
-    Content, EntryKind, FsError, FsErrorKind, FsLockAcquire, FsLockProbe, FsMutate, FsObserve,
-    FsOp, LockProbe, NewMode, Observation, OpOutcome, PersistentId, Sha256, Source, StagedTemp,
-    WriteLock,
+    Applied, Content, EntryKind, FsError, FsErrorKind, FsLockAcquire, FsLockProbe, FsMutate,
+    FsObserve, FsOp, LockProbe, NewMode, Observation, OpOutcome, PersistentId, Sha256, Source,
+    StagedTemp, StaleWhat, WriteLock,
 };
 
 use crate::MemFs;
@@ -40,6 +40,14 @@ pub trait Fixture {
 
     /// The identity of home itself.
     fn home_id(&self) -> PersistentId;
+
+    /// Changes the mode of an existing entry in place, keeping its
+    /// identity.
+    fn put_mode(&self, path: &str, mode: u32);
+
+    /// The target of a symbolic link; `None` when it is missing or not a
+    /// link.
+    fn read_link(&self, path: &str) -> Option<String>;
 }
 
 impl Fixture for MemFs {
@@ -68,6 +76,14 @@ impl Fixture for MemFs {
     fn home_id(&self) -> PersistentId {
         MemFs::home_id(self)
     }
+
+    fn put_mode(&self, path: &str, mode: u32) {
+        self.chmod(path, mode);
+    }
+
+    fn read_link(&self, path: &str) -> Option<String> {
+        MemFs::read_link(self, path)
+    }
 }
 
 /// Runs every check.
@@ -81,6 +97,9 @@ pub fn run_all<F: Fixture>(make: impl Fn() -> F) {
     bind_rejects_a_lock_from_another_instance(&make);
     remove_temp_checks_dir_name_and_kind(&make);
     remove_temp_in_the_home_root(&make);
+    read_checks_the_prepare_observation(&make);
+    confirm_checks_content_and_mode(&make);
+    symlink_takeover_and_restore(&make);
 }
 
 fn path(text: &str) -> HomePath {
@@ -463,4 +482,198 @@ pub fn remove_temp_in_the_home_root<F: Fixture>(make: impl Fn() -> F) {
     bound
         .remove_temp(None, &home_id, &name)
         .unwrap_or_else(|e| panic!("remove_temp in home again: {e}"));
+}
+
+/// `prepare_read` keeps its observation: a file edited between `prepare`
+/// and `execute` fails with `Stale` instead of returning the new content,
+/// and one edited between `execute` and `confirm` fails in `confirm`.
+pub fn read_checks_the_prepare_observation<F: Fixture>(make: impl Fn() -> F) {
+    let fx = make();
+    fx.put_file(".config/app.conf", b"seen");
+    let fs = fx.fs();
+    let at = path(".config/app.conf");
+
+    let prepared = fs
+        .prepare_read(&at, 1024)
+        .unwrap_or_else(|e| panic!("prepare_read: {e}"));
+    fx.put_file(".config/app.conf", b"edited");
+    let err = prepared
+        .execute()
+        .err()
+        .expect("read a file edited after prepare");
+    assert!(is_stale(&err), "{err:?}");
+
+    let prepared = fs
+        .prepare_read(&at, 1024)
+        .unwrap_or_else(|e| panic!("prepare_read: {e}"));
+    fx.put_mode(".config/app.conf", 0o600);
+    let err = prepared
+        .execute()
+        .err()
+        .expect("read a file whose mode changed after prepare");
+    assert!(is_stale(&err), "{err:?}");
+
+    let executed = fs
+        .prepare_read(&at, 1024)
+        .and_then(|p| p.execute())
+        .unwrap_or_else(|e| panic!("read: {e}"));
+    fx.put_file(".config/app.conf", b"edited again");
+    let err = executed
+        .confirm()
+        .expect_err("confirm a read of a file edited after execute");
+    assert_eq!(err.kind, FsErrorKind::Stale(StaleWhat::UnexpectedResult));
+
+    let (bytes, seen) = fs
+        .read_file(&at, 1024)
+        .unwrap_or_else(|e| panic!("read_file: {e}"));
+    assert_eq!(bytes, b"edited again");
+    assert_eq!(
+        seen.version().map(|v| v.sha256),
+        Some(Sha256::digest(b"edited again"))
+    );
+}
+
+/// `confirm` checks the identity and, for a regular file, the version: an
+/// in-place edit of the content or the mode between `execute` and
+/// `confirm` keeps the identity but fails with `UnexpectedResult`, and
+/// `confirm` leaves the edit alone.
+pub fn confirm_checks_content_and_mode<F: Fixture>(make: impl Fn() -> F) {
+    let fx = make();
+    fx.put_file(".config/app.conf", b"old");
+    let lock = lock(&fx);
+    let bound = lock.bind(fx.fs()).unwrap_or_else(|e| panic!("bind: {e}"));
+    let temp = temp_for(&bound, ".config/app.conf");
+
+    let seen = observe(&fx, ".config/app.conf");
+    let executed = bound
+        .prepare(replace_op(&seen, b"new", &temp))
+        .and_then(|p| p.execute())
+        .unwrap_or_else(|e| panic!("replace: {e}"));
+    let written = observe(&fx, ".config/app.conf");
+    fx.put_file(".config/app.conf", b"edited in place");
+    assert_eq!(observe(&fx, ".config/app.conf").id(), written.id());
+    let err = executed
+        .confirm()
+        .expect_err("confirm after an in-place edit");
+    assert_eq!(err.kind, FsErrorKind::Stale(StaleWhat::UnexpectedResult));
+    assert_eq!(err.applied, Applied::Yes);
+    assert_eq!(
+        fx.read(".config/app.conf").as_deref(),
+        Some(&b"edited in place"[..])
+    );
+
+    let seen = observe(&fx, ".config/app.conf");
+    let executed = bound
+        .prepare(replace_op(&seen, b"newer", &temp))
+        .and_then(|p| p.execute())
+        .unwrap_or_else(|e| panic!("replace: {e}"));
+    let written = observe(&fx, ".config/app.conf");
+    fx.put_mode(".config/app.conf", 0o600);
+    assert_eq!(observe(&fx, ".config/app.conf").id(), written.id());
+    let err = executed.confirm().expect_err("confirm after a mode change");
+    assert_eq!(err.kind, FsErrorKind::Stale(StaleWhat::UnexpectedResult));
+    assert_eq!(fx.read(".config/app.conf").as_deref(), Some(&b"newer"[..]));
+
+    let seen = observe(&fx, ".config/app.conf");
+    let executed = bound
+        .prepare(FsOp::SetMode {
+            expect: &seen,
+            mode: 0o640,
+        })
+        .and_then(|p| p.execute())
+        .unwrap_or_else(|e| panic!("set mode: {e}"));
+    fx.put_mode(".config/app.conf", 0o644);
+    let err = executed
+        .confirm()
+        .expect_err("confirm a mode changed again");
+    assert_eq!(err.kind, FsErrorKind::Stale(StaleWhat::UnexpectedResult));
+}
+
+/// Taking over a link (§4.14): `Backup` hard-links the link itself,
+/// `ReplaceFile` replaces the link with a regular file, and `RestoreLink`
+/// puts the same link back. `ReplaceFile` still refuses a directory.
+pub fn symlink_takeover_and_restore<F: Fixture>(make: impl Fn() -> F) {
+    let fx = make();
+    fx.put_file("dotfiles/app.conf", b"theirs");
+    fx.put_symlink(".config/app.conf", "../dotfiles/app.conf");
+    fx.put_dir(".local/state/rosamta/backup");
+    fx.put_dir(".config/dir");
+    let lock = lock(&fx);
+    let bound = lock.bind(fx.fs()).unwrap_or_else(|e| panic!("bind: {e}"));
+
+    let link = observe(&fx, ".config/app.conf");
+    assert_eq!(link.kind(), Some(EntryKind::Symlink));
+    let into = path(".local/state/rosamta/backup/app.conf");
+    let backup = run(
+        &bound,
+        FsOp::Backup {
+            expect: &link,
+            into: &into,
+            copy: false,
+        },
+    )
+    .unwrap_or_else(|e| panic!("backup: {e}"))
+    .captured
+    .expect("Backup reports the copy");
+    assert!(backup.linked);
+    assert_eq!(backup.copy.kind(), Some(EntryKind::Symlink));
+    assert_eq!(backup.copy.id(), link.id());
+
+    let temp = temp_for(&bound, ".config/app.conf");
+    let link = observe(&fx, ".config/app.conf");
+    let replaced = run(
+        &bound,
+        FsOp::ReplaceFile {
+            expect: &link,
+            content: Source::Bytes(b"managed"),
+            mode: NewMode::KeepExisting,
+            temp: &temp,
+        },
+    )
+    .unwrap_or_else(|e| panic!("replace a link: {e}"));
+    assert_eq!(replaced.result.kind(), Some(EntryKind::Regular));
+    assert_eq!(
+        fx.read(".config/app.conf").as_deref(),
+        Some(&b"managed"[..])
+    );
+    assert_eq!(fx.read_link(".config/app.conf"), None);
+    assert_eq!(
+        fx.read_link(into.as_str()).as_deref(),
+        Some("../dotfiles/app.conf")
+    );
+    assert_eq!(
+        fx.read("dotfiles/app.conf").as_deref(),
+        Some(&b"theirs"[..])
+    );
+
+    let backup_now = observe(&fx, into.as_str());
+    let file = observe(&fx, ".config/app.conf");
+    let restored = run(
+        &bound,
+        FsOp::RestoreLink {
+            backup: &backup_now,
+            expect: &file,
+        },
+    )
+    .unwrap_or_else(|e| panic!("restore the link: {e}"));
+    assert_eq!(restored.result.kind(), Some(EntryKind::Symlink));
+    assert_eq!(restored.result.id(), backup.copy.id());
+    assert_eq!(
+        fx.read_link(".config/app.conf").as_deref(),
+        Some("../dotfiles/app.conf")
+    );
+    assert_eq!(observe(&fx, into.as_str()).kind(), None);
+    assert_eq!(
+        fx.read("dotfiles/app.conf").as_deref(),
+        Some(&b"theirs"[..])
+    );
+
+    let dir = observe(&fx, ".config/dir");
+    let temp = temp_for(&bound, ".config/dir");
+    let err = run(&bound, replace_op(&dir, b"x", &temp)).expect_err("replace a directory");
+    assert_eq!(err.kind, FsErrorKind::NotRegular(EntryKind::Directory));
+    assert_eq!(
+        observe(&fx, ".config/dir").kind(),
+        Some(EntryKind::Directory)
+    );
 }

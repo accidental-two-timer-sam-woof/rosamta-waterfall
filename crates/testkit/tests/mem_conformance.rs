@@ -49,6 +49,21 @@ fn mem_fs_remove_temp_in_the_home_root() {
 }
 
 #[test]
+fn mem_fs_read_checks_the_prepare_observation() {
+    conformance::read_checks_the_prepare_observation(MemFs::new);
+}
+
+#[test]
+fn mem_fs_confirm_checks_content_and_mode() {
+    conformance::confirm_checks_content_and_mode(MemFs::new);
+}
+
+#[test]
+fn mem_fs_symlink_takeover_and_restore() {
+    conformance::symlink_takeover_and_restore(MemFs::new);
+}
+
+#[test]
 fn mem_fs_passes_the_whole_suite() {
     conformance::run_all(MemFs::new);
 }
