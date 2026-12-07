@@ -12,9 +12,16 @@ pub struct StagedTemp {
 }
 
 impl StagedTemp {
-    #[expect(dead_code, reason = "TempJournal::stage is not implemented yet")]
+    #[allow(dead_code, reason = "TempJournal::stage will call it")]
     pub(crate) fn new(at: HomePath) -> Self {
         Self { at }
+    }
+
+    /// A name that skips the journal, for adapter tests such as the
+    /// `FsMutate` conformance suite.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_tests(at: HomePath) -> Self {
+        Self::new(at)
     }
 
     pub fn at(&self) -> &HomePath {

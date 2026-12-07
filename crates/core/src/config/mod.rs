@@ -8,6 +8,8 @@ pub mod builtin;
 mod loader;
 mod profile;
 pub mod schema;
+#[cfg(any(test, feature = "test-support"))]
+mod testing;
 mod value;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,6 +22,8 @@ use crate::path::{HomePath, RawPath, SourceRelPath};
 use crate::ports::{FsObserve, Observation};
 
 pub use builtin::BuiltinTemplate;
+#[cfg(any(test, feature = "test-support"))]
+pub use testing::EffectiveConfigBuilder;
 
 /// Everything read from the source directory, merged with the built-in
 /// declarations.

@@ -1,6 +1,8 @@
 //! The four override layers and where each value came from (SDS §4.4, C2).
 
 mod resolver;
+#[cfg(any(test, feature = "test-support"))]
+mod testing;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,6 +10,9 @@ use crate::config::{EffectiveConfig, LocalSettings, RawValue};
 use crate::diag::{Diagnostics, Located, SourceLocation};
 use crate::host::HostContext;
 use crate::name::FieldRef;
+
+#[cfg(any(test, feature = "test-support"))]
+pub use testing::ResolvedValuesBuilder;
 
 pub struct ValueResolver;
 

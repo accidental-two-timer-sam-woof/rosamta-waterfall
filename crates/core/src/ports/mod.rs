@@ -23,6 +23,8 @@ mod op;
 mod repo_url;
 mod sync;
 mod temp;
+#[cfg(any(test, feature = "test-support"))]
+mod testing;
 
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};

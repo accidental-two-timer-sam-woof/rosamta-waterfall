@@ -3,6 +3,8 @@
 
 mod engine;
 mod loader;
+#[cfg(any(test, feature = "test-support"))]
+mod testing;
 
 use std::collections::{BTreeMap, BTreeSet};
 
