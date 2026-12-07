@@ -1,4 +1,4 @@
-//! Layer 0 filesystem ports (SDS C9).
+//! Layer 0 filesystem and git ports (SDS §4.10, §4.16, C9).
 //!
 //! The filesystem is split into four capabilities so that each service only
 //! receives what it needs:
@@ -10,53 +10,37 @@
 //! - [`FsMutate`]: every method requires a [`BindProof`], which only
 //!   [`WriteLock::bind`] can create. Holding `&dyn FsMutate` alone cannot
 //!   change anything.
+//!
+//! Every operation that changes a file runs as three calls, `prepare`,
+//! [`Prepared::execute`], and [`Executed::confirm`], so that core can reach
+//! a synchronization point between them (§6.3, §8.2).
 
+mod error;
+mod git;
 mod lock;
+mod observe;
+mod op;
 mod repo_url;
+mod sync;
+mod temp;
 
-use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::path::HomePath;
 
+pub use error::{Applied, FsError, FsErrorKind, OsErrorInfo, StaleWhat};
+pub use git::{GitClient, GitError};
 pub use lock::{BindProof, BoundFs, LockGuard, LockProbe, SharedGuard, WriteLock};
+pub use observe::{
+    ChangeKind, Content, DirEntry, EntryKind, EntryState, FileChange, FileId, FileInspection,
+    LocationKey, Observation, OtherKind, PersistentId, Relation, Sha256, TreeEntry, TreeListing,
+    Version,
+};
+pub use op::{CaptureInfo, FsOp, NewMode, OpOutcome, SecurityInfo, Source, WorkDir};
 pub use repo_url::{RepoUrl, RepoUrlError};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FsErrorKind {
-    NotFound,
-    Locked,
-    ForeignLock,
-    TooLarge { actual: u64, limit: u64 },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FsError {
-    pub kind: FsErrorKind,
-    pub path: String,
-}
-
-impl fmt::Display for FsError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.kind {
-            FsErrorKind::NotFound => write!(f, "{}: not found", self.path),
-            FsErrorKind::Locked => write!(f, "{}: locked by another writer", self.path),
-            FsErrorKind::ForeignLock => {
-                f.write_str("write lock belongs to another filesystem instance")
-            }
-            FsErrorKind::TooLarge { actual, limit } => {
-                write!(
-                    f,
-                    "{}: {actual} bytes exceeds the {limit} byte limit",
-                    self.path
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for FsError {}
+pub use sync::{NoSync, OpKind, SyncHook, SyncPoint};
+pub use temp::StagedTemp;
 
 static NEXT_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -97,36 +81,163 @@ pub trait FsIdentity {
     fn instance(&self) -> &InstanceToken;
 }
 
-/// Read-only filesystem observation, with no writing or locking methods.
+/// Read-only observation. Walks never follow links (§6.1), and there is no
+/// way to write or lock.
 pub trait FsObserve {
-    /// Reads a whole file, failing with [`FsErrorKind::TooLarge`] when it is
-    /// larger than `max_bytes`.
-    fn read_file(&self, at: &HomePath, max_bytes: u64) -> Result<Vec<u8>, FsError>;
-    fn dir_exists(&self, at: &HomePath) -> bool;
+    /// Observes `at` without opening anything but regular files. With
+    /// [`Content::Discard`] only the SHA-256 is computed, with no size limit.
+    fn inspect(&self, at: &HomePath, content: Content) -> Result<FileInspection, FsError>;
+
+    /// The entries of a directory, without following links.
+    fn list_dir(&self, at: &HomePath) -> Result<Vec<DirEntry>, FsError>;
+
+    fn location_key(&self, at: &HomePath) -> Result<LocationKey, FsError>;
+
+    /// Whether names in `dir` are case-sensitive.
+    fn case_sensitive(&self, dir: &HomePath) -> Result<bool, FsError>;
+
+    /// Walks the whole tree under `at` through handles held from home, and
+    /// checks at the end that the path still leads to `at` (§6.3 step 4).
+    fn list_tree(&self, at: &HomePath) -> Result<TreeListing, FsError>;
+
+    /// Reads a bound version of a regular file: `prepare` walks and checks
+    /// the kind, `execute` reads through the held handle, `confirm` walks
+    /// again (§6.3). Other kinds fail with [`FsErrorKind::NotRegular`]. A
+    /// file larger than `max_bytes` fails in `execute` with
+    /// [`FsErrorKind::TooLarge`] and is not read.
+    fn prepare_read<'a>(
+        &'a self,
+        at: &HomePath,
+        max_bytes: u64,
+    ) -> Result<Box<dyn Prepared + 'a>, FsError>;
+
+    /// The three calls of [`FsObserve::prepare_read`] with no
+    /// synchronization point between them.
+    fn read_file(&self, at: &HomePath, max_bytes: u64) -> Result<(Vec<u8>, Observation), FsError> {
+        let outcome = self.prepare_read(at, max_bytes)?.execute()?.confirm()?;
+        Ok((outcome.content.unwrap_or_default(), outcome.result))
+    }
 }
 
-/// Read-only lock probe. It never creates the state directory or the lock
-/// file.
+/// Read-only lock probe for commands that do not write (§6.7). It never
+/// creates the state directory or the lock file.
 pub trait FsLockProbe {
     fn probe(&self, state_dir: &HomePath) -> Result<LockProbe, FsError>;
 }
 
-/// Exclusive lock acquisition, called only by [`WriteLock::acquire`].
+/// Exclusive lock acquisition, called only by [`WriteLock::acquire`]
+/// (§11.3).
 pub trait FsLockAcquire: FsIdentity {
-    /// Creates `state_dir` with private permissions if needed and takes the
-    /// exclusive lock.
+    /// Creates a missing `state_dir` with private permissions (§5.1), then
+    /// takes the exclusive lock on `<state_dir>/lock`. When shared locks are
+    /// held it retries with backoff for up to 500 ms, then fails with
+    /// [`FsErrorKind::Locked`] (§6.7).
     fn lock_exclusive(&self, state_dir: &HomePath) -> Result<Box<dyn LockGuard>, FsError>;
 }
 
-/// Mutating filesystem port. Every method requires a [`BindProof`].
+/// Operations that change files. Every method requires a [`BindProof`],
+/// which only [`WriteLock::bind`] creates.
 pub trait FsMutate: FsObserve + FsIdentity {
+    /// rosamta's own directories (§5.1).
     fn ensure_private_dir(&self, proof: &BindProof<'_>, at: &HomePath) -> Result<(), FsError>;
-    fn write_atomic(
+
+    /// Walks from home to the directory in `expect`, checking each level,
+    /// and holds every handle until the result is dropped (§6.3).
+    fn hold_dir<'a>(
+        &'a self,
+        proof: &BindProof<'_>,
+        expect: &Observation,
+    ) -> Result<Box<dyn HeldDir + 'a>, FsError>;
+
+    /// Appends one line to a journal (§6.5) and syncs it.
+    fn append_line(
         &self,
         proof: &BindProof<'_>,
-        at: &HomePath,
-        data: &[u8],
+        file: &HomePath,
+        line: &str,
     ) -> Result<(), FsError>;
-    /// Names a temporary file next to `at`. Only `TempJournal` may call it.
+
+    /// The first of the three calls of a bound operation (§6.3).
+    fn prepare<'a>(
+        &'a self,
+        proof: &BindProof<'_>,
+        op: FsOp<'a>,
+    ) -> Result<Box<dyn Prepared + 'a>, FsError>;
+
+    /// A temporary name in the same directory as `at`:
+    /// `.<name>.rosamta-tmp.<pid>.<seq>` (§5.1). Only `TempJournal` calls
+    /// it (§11.3).
     fn raw_temp_name(&self, proof: &BindProof<'_>, at: &HomePath) -> HomePath;
+
+    /// Checks `parent` against `dir_id`, checks that `name` is a temporary
+    /// name and a regular file (without following links), and deletes it.
+    /// A name that no longer exists counts as success. Only `TempJournal`
+    /// and `RecoveryManager::clean_stale` call it (§11.3).
+    fn remove_temp(
+        &self,
+        proof: &BindProof<'_>,
+        parent: &HomePath,
+        dir_id: &PersistentId,
+        name: &str,
+    ) -> Result<(), FsError>;
+}
+
+/// Step 3 of a bound operation: the system call.
+pub trait Prepared {
+    fn execute(self: Box<Self>) -> Result<Box<dyn Executed>, FsError>;
+}
+
+/// Steps 4 and 5 of a bound operation: walk again and check the result.
+pub trait Executed {
+    fn confirm(self: Box<Self>) -> Result<OpOutcome, FsError>;
+}
+
+/// A directory held from home down (§6.3, initialization).
+pub trait HeldDir {
+    fn at(&self) -> &HomePath;
+
+    /// The working directory for git.
+    fn work_dir(&self) -> WorkDir<'_>;
+
+    /// §6.3 step 4: walks from home again and checks that the path still
+    /// leads to the held directory.
+    fn recheck(&self) -> Result<(), FsError>;
+}
+
+/// Whether `name` has the temporary file format
+/// `^\.[^/]+\.rosamta-tmp\.[0-9]+(\.[0-9]+)?$` (§4.13).
+pub fn is_temp_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix('.') else {
+        return false;
+    };
+    let Some((stem, numbers)) = rest.rsplit_once(".rosamta-tmp.") else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let numbers_ok = match numbers.split_once('.') {
+        Some((pid, seq)) => digits(pid) && digits(seq),
+        None => digits(numbers),
+    };
+    !stem.is_empty() && !stem.contains('/') && numbers_ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temp_names_follow_the_journal_format() {
+        assert!(is_temp_name(".config.rosamta-tmp.4242.3"));
+        assert!(is_temp_name(".a.rosamta-tmp.1"));
+        for bad in [
+            "config.rosamta-tmp.1",
+            "..rosamta-tmp.1",
+            ".a.rosamta-tmp.",
+            ".a.rosamta-tmp.1.x",
+            ".a.rosamta-tmp.1.2.3",
+            ".a/b.rosamta-tmp.1",
+        ] {
+            assert!(!is_temp_name(bad), "{bad:?}");
+        }
+    }
 }

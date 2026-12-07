@@ -38,7 +38,7 @@
 //! use rosamta_testkit::RecordingFs;
 //! let fs = RecordingFs::new();
 //! let target = HomePath::parse(".config/app.conf").unwrap();
-//! let _ = fs.write_atomic(&target, b"bypass");
+//! let _ = fs.append_line(&target, "bypass");
 //! ```
 //!
 //! Other crates cannot forge a `BindProof` with a struct literal:
@@ -59,6 +59,7 @@
 //! impl LockGuard for FakeGuard {}
 //! let _forged = WriteLock {
 //!     instance_id: NonZeroU64::new(1).unwrap(),
+//!     state_dir: rosamta_core::path::HomePath::parse(".local/state/rosamta").unwrap(),
 //!     _guard: Box::new(FakeGuard),
 //!     _local: PhantomData,
 //! };
@@ -77,12 +78,13 @@
 //! A `WriteLock` cannot be cloned:
 //!
 //! ```compile_fail,E0599
+//! use rosamta_core::diag::Diagnostics;
 //! use rosamta_core::path::HomePath;
 //! use rosamta_core::ports::WriteLock;
 //! use rosamta_testkit::RecordingFs;
 //! let fs = RecordingFs::new();
 //! let state_dir = HomePath::parse(".local/state/rosamta").unwrap();
-//! let lock = WriteLock::acquire(&fs, &state_dir).unwrap();
+//! let lock = WriteLock::acquire(&fs, &state_dir, &mut Diagnostics::new()).unwrap();
 //! let _cloned = lock.clone();
 //! ```
 #![deny(clippy::expect_used, clippy::unwrap_used)]

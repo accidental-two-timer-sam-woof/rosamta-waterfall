@@ -6,9 +6,11 @@
 //! types that the testkit types do not match.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use rosamta_core::diag::{Diagnostics, codes};
 use rosamta_core::path::HomePath;
 use rosamta_core::ports::{
-    FsError, FsErrorKind, FsLockProbe, FsMutate, FsObserve, LockProbe, WriteLock,
+    Content, EntryKind, FsError, FsErrorKind, FsLockProbe, FsMutate, FsObserve, LockProbe,
+    WriteLock,
 };
 use rosamta_testkit::{FaultFs, RecordingFs};
 
@@ -28,7 +30,7 @@ impl<'a> QueryService<'a> {
     }
 
     fn read_manifest_preview(&self, manifest: &HomePath) -> Result<String, FsError> {
-        let bytes = self.fs.read_file(manifest, 4 * 1024 * 1024)?;
+        let (bytes, _observation) = self.fs.read_file(manifest, 4 * 1024 * 1024)?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 }
@@ -45,7 +47,7 @@ impl<'a> ApplyService<'a> {
     }
 
     fn preview(&self, manifest: &HomePath) -> Result<usize, FsError> {
-        let bytes = self.fs.read_file(manifest, 4 * 1024 * 1024)?;
+        let (bytes, _observation) = self.fs.read_file(manifest, 4 * 1024 * 1024)?;
         Ok(bytes.len())
     }
 }
@@ -66,7 +68,10 @@ fn report_stale(
     txn_dir: &HomePath,
 ) -> Result<StaleReport, FsError> {
     let found = |dir: &HomePath| {
-        if fs_obs.dir_exists(dir) {
+        let is_dir = fs_obs
+            .inspect(dir, Content::Discard)
+            .is_ok_and(|i| i.observation.kind() == Some(EntryKind::Directory));
+        if is_dir {
             StaleReport::StaleBatchFound
         } else {
             StaleReport::None
@@ -110,8 +115,8 @@ fn read_file_enforces_max_bytes_limit() {
     assert_eq!(
         err.kind,
         FsErrorKind::TooLarge {
-            actual: 2048,
-            limit: 1024
+            limit: 1024,
+            size: 2048
         }
     );
 }
@@ -148,14 +153,14 @@ fn fault_fs_decorated_lock_binds_to_inner_adapter() {
     let state_dir = HomePath::parse(".local/state/rosamta").unwrap();
     let target = HomePath::parse(".config/app.conf").unwrap();
 
-    let lock = WriteLock::acquire(&decorated, &state_dir).unwrap();
+    let lock = WriteLock::acquire(&decorated, &state_dir, &mut Diagnostics::new()).unwrap();
     let bound = lock.bind(&inner).unwrap();
-    bound.write_atomic(&target, b"ok").unwrap();
+    bound.append_line(&target, "ok").unwrap();
     assert_eq!(
         inner.mutating_calls(),
         vec![
             "lock_exclusive(.local/state/rosamta)",
-            "write_atomic(.config/app.conf)"
+            "append_line(.config/app.conf)"
         ]
     );
 }
@@ -166,7 +171,7 @@ fn bind_rejects_lock_from_other_fs_instance() {
     let fs_b = RecordingFs::new();
     let state_dir = HomePath::parse(".local/state/rosamta").unwrap();
 
-    let lock_from_a = WriteLock::acquire(&fs_a, &state_dir).unwrap();
+    let lock_from_a = WriteLock::acquire(&fs_a, &state_dir, &mut Diagnostics::new()).unwrap();
     let err = match lock_from_a.bind(&fs_b) {
         Ok(_) => panic!("expected ForeignLock"),
         Err(e) => e,
@@ -179,7 +184,8 @@ fn bind_rejects_lock_from_other_fs_instance() {
 fn bind_rejects_new_instance_reusing_same_address() {
     let state_dir = HomePath::parse(".local/state/rosamta").unwrap();
     let mut slot = Some(RecordingFs::new());
-    let lock = WriteLock::acquire(slot.as_ref().unwrap(), &state_dir).unwrap();
+    let lock =
+        WriteLock::acquire(slot.as_ref().unwrap(), &state_dir, &mut Diagnostics::new()).unwrap();
     // Overwrite in place so the new RecordingFs occupies the same address (ABA).
     slot = Some(RecordingFs::new());
     let err = match lock.bind(slot.as_ref().unwrap()) {
@@ -193,7 +199,7 @@ fn bind_rejects_new_instance_reusing_same_address() {
 fn bind_succeeds_after_fs_moved() {
     let state_dir = HomePath::parse(".local/state/rosamta").unwrap();
     let fs = RecordingFs::new();
-    let lock = WriteLock::acquire(&fs, &state_dir).unwrap();
+    let lock = WriteLock::acquire(&fs, &state_dir, &mut Diagnostics::new()).unwrap();
     // Move `fs` to a new heap address after taking the lock.
     let moved = Box::new(fs);
     assert!(lock.bind(&*moved).is_ok());
@@ -205,21 +211,21 @@ fn write_lock_can_be_reacquired_after_release() {
     let state_dir = HomePath::parse(".local/state/rosamta").unwrap();
     let target = HomePath::parse(".config/app.conf").unwrap();
 
-    let first = WriteLock::acquire(&fs, &state_dir).unwrap();
+    let first = WriteLock::acquire(&fs, &state_dir, &mut Diagnostics::new()).unwrap();
     drop(first);
 
-    let second = WriteLock::acquire(&fs, &state_dir).unwrap();
+    let second = WriteLock::acquire(&fs, &state_dir, &mut Diagnostics::new()).unwrap();
     second
         .bind(&fs)
         .unwrap()
-        .write_atomic(&target, b"ok")
+        .append_line(&target, "ok")
         .unwrap();
     assert_eq!(
         fs.mutating_calls(),
         vec![
             "lock_exclusive(.local/state/rosamta)",
             "lock_exclusive(.local/state/rosamta)",
-            "write_atomic(.config/app.conf)"
+            "append_line(.config/app.conf)"
         ]
     );
 }
@@ -234,13 +240,11 @@ fn write_lock_waits_for_shared_guard_from_probe() {
         LockProbe::Free(guard) => guard,
         _ => panic!("expected LockProbe::Free"),
     };
-    let err = match WriteLock::acquire(&fs, &state_dir) {
-        Ok(_) => panic!("expected Locked while the shared guard is held"),
-        Err(e) => e,
-    };
-    assert_eq!(err.kind, FsErrorKind::Locked);
+    let mut diags = Diagnostics::new();
+    assert!(WriteLock::acquire(&fs, &state_dir, &mut diags).is_err());
+    assert!(diags.contains(codes::LOCK_BUSY));
     assert!(fs.mutating_calls().is_empty());
 
     drop(shared_guard);
-    assert!(WriteLock::acquire(&fs, &state_dir).is_ok());
+    assert!(WriteLock::acquire(&fs, &state_dir, &mut Diagnostics::new()).is_ok());
 }

@@ -18,8 +18,8 @@ const MODULES: &[(&str, u8, &[&str])] = &[
     ("name", 0, &[]),
     ("host", 0, &[]),
     ("path", 0, &["host"]),
-    ("layout", 0, &["path"]),
-    ("ports", 0, &["path"]),
+    ("layout", 0, &["diag", "host", "path"]),
+    ("ports", 0, &["diag", "path"]),
     ("apply", 3, &[]),
 ];
 
