@@ -1,5 +1,6 @@
 //! Home-relative paths (SDS C2 `path`).
 
+use std::fmt;
 use std::path::{Component, Path};
 
 /// A normalized path relative to the home directory, with `/` as the separator.
@@ -28,6 +29,112 @@ impl HomePath {
     pub fn components(&self) -> impl Iterator<Item = &str> {
         self.0.split('/')
     }
+}
+
+impl fmt::Display for HomePath {
+    /// Shown as `~/a/b`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "~/{}", self.0)
+    }
+}
+
+/// Why a path in a configuration file or argument was rejected (§5.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathSyntaxError {
+    pub text: String,
+    pub reason: &'static str,
+}
+
+impl fmt::Display for PathSyntaxError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid path {:?}: {}", self.text, self.reason)
+    }
+}
+
+impl std::error::Error for PathSyntaxError {}
+
+/// A relative path inside the source directory: the `template` and `copy`
+/// keys of the manifest (§4.1).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SourceRelPath(String);
+
+impl SourceRelPath {
+    /// Accepts only `/`-separated relative paths without `\`. Drops `.`
+    /// and empty components; `..` removes the previous component and fails
+    /// when it would leave the source directory. Each component follows the
+    /// §6.1 step 5 rules on every platform.
+    pub fn parse(text: &str) -> Result<Self, PathSyntaxError> {
+        let error = |reason| PathSyntaxError {
+            text: text.to_owned(),
+            reason,
+        };
+        if text.starts_with('/') {
+            return Err(error("must be relative to the source directory"));
+        }
+        if text.contains('\\') {
+            return Err(error("must use / as the separator"));
+        }
+        let mut parts: Vec<&str> = Vec::new();
+        for comp in text.split('/') {
+            match comp {
+                "" | "." => {}
+                ".." => {
+                    if parts.pop().is_none() {
+                        return Err(error("leaves the source directory"));
+                    }
+                }
+                name => {
+                    if let Err(reason) = check_component(name) {
+                        return Err(error(reason));
+                    }
+                    parts.push(name);
+                }
+            }
+        }
+        if parts.is_empty() {
+            return Err(error("must name a file in the source directory"));
+        }
+        Ok(Self(parts.join("/")))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn components(&self) -> impl Iterator<Item = &str> {
+        self.0.split('/')
+    }
+}
+
+impl fmt::Display for SourceRelPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The §6.1 step 5 component rules, checked on every platform.
+pub(crate) fn check_component(name: &str) -> Result<(), &'static str> {
+    if name.is_empty() {
+        return Err("path contains an empty component");
+    }
+    if name
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+    {
+        return Err("path component contains a character Windows does not allow");
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return Err("path component ends with a dot or a space");
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+    if reserved {
+        return Err("path component is a reserved Windows device name");
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,5 +200,26 @@ mod tests {
         );
         let ok = strip_home_prefix(&abs("/home/bob"), &abs("/home/bob/.config/app.toml")).unwrap();
         assert_eq!(ok.as_str(), ".config/app.toml");
+    }
+
+    #[test]
+    fn source_rel_path_normalizes_and_stays_inside_the_source() {
+        let ok = SourceRelPath::parse("templates/./a//../ghostty.j2").unwrap();
+        assert_eq!(ok.as_str(), "templates/ghostty.j2");
+        for bad in [
+            "../x",
+            "/abs",
+            "a\\b",
+            "",
+            ".",
+            "a/CON.txt",
+            "a/b.",
+            "a:b",
+            "com1",
+        ] {
+            assert!(SourceRelPath::parse(bad).is_err(), "{bad:?}");
+        }
+        assert!(SourceRelPath::parse("console.txt").is_ok());
+        assert!(SourceRelPath::parse("com10").is_ok());
     }
 }
