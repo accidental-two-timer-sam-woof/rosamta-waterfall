@@ -1,6 +1,72 @@
-//! Checks on the host's home directory (SDS C2 `host`).
+//! Host information and checks on the home directory (SDS §4.1, §6.1, C2).
 
-use std::path::Path;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Platform {
+    Linux,
+    Macos,
+    Windows,
+}
+
+impl Platform {
+    /// `"linux"`, `"macos"`, or `"windows"`, as in `host.os` and the
+    /// `target.<platform>` keys.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Linux => "linux",
+            Self::Macos => "macos",
+            Self::Windows => "windows",
+        }
+    }
+}
+
+/// A snapshot of the host, collected once by the executable at startup and
+/// used for the whole run (04 §2).
+#[derive(Debug, Clone)]
+pub struct HostContext {
+    pub platform: Platform,
+    /// IF-011
+    pub hostname: String,
+    /// The home directory as given, before any normalization (§6.1).
+    pub home: PathBuf,
+    env: Vec<(OsString, OsString)>,
+}
+
+impl HostContext {
+    pub fn new(
+        platform: Platform,
+        hostname: String,
+        home: PathBuf,
+        env: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> Self {
+        Self {
+            platform,
+            hostname,
+            home,
+            env: env.into_iter().collect(),
+        }
+    }
+
+    /// Looks up an environment variable. On Windows names are compared
+    /// without regard to ASCII case, as the operating system does. When a
+    /// name appears twice, the last value wins.
+    pub fn env(&self, name: &str) -> Option<&OsStr> {
+        let windows = self.platform == Platform::Windows;
+        self.env
+            .iter()
+            .rev()
+            .find(|(key, _)| {
+                if windows {
+                    key.to_str().is_some_and(|k| k.eq_ignore_ascii_case(name))
+                } else {
+                    key == name
+                }
+            })
+            .map(|(_, value)| value.as_os_str())
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HomeError {
@@ -48,6 +114,21 @@ mod tests {
         } else {
             PathBuf::from(unix)
         }
+    }
+
+    #[test]
+    fn env_lookup_ignores_case_only_on_windows() {
+        let env = || {
+            [
+                (OsString::from("Path"), OsString::from("a")),
+                (OsString::from("HOME"), OsString::from("b")),
+            ]
+        };
+        let unix = HostContext::new(Platform::Linux, "h".into(), abs("/home/u"), env());
+        assert_eq!(unix.env("PATH"), None);
+        assert_eq!(unix.env("HOME"), Some(OsStr::new("b")));
+        let windows = HostContext::new(Platform::Windows, "h".into(), abs("/home/u"), env());
+        assert_eq!(windows.env("PATH"), Some(OsStr::new("a")));
     }
 
     #[test]
