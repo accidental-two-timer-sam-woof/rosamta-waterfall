@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 rosamta-core = { path = "crates/core" }
+rosamta-testkit = { path = "crates/testkit" }
 clap = { version = "=4.6.7", features = ["derive"] }
 
 [workspace.lints.clippy]
