@@ -766,12 +766,61 @@ struct Pending<'a> {
     op: PendingOp<'a>,
 }
 
+/// The destination of a `Capture` or `Backup` as `prepare` found it.
+struct Dest<'a> {
+    into: &'a HomePath,
+    /// The parent directories of `into`, from home down.
+    parents: Vec<u64>,
+}
+
+impl<'a> Dest<'a> {
+    /// Walks the parents of `into` and requires the name to be free.
+    fn find(tree: &Tree, into: &'a HomePath) -> Result<Self, FsError> {
+        match tree.walk_parents(into)? {
+            Walk::Found { parents, dir } => {
+                if tree.child(dir, into.file_name()).is_some() {
+                    return Err(fs_err(FsErrorKind::AlreadyExists, into));
+                }
+                Ok(Self { into, parents })
+            }
+            Walk::Partial { parents, .. } => Err(stale(
+                StaleWhat::Parent {
+                    depth: parents.len(),
+                },
+                into,
+            )),
+        }
+    }
+
+    /// Fails unless the parents of `into` are still the ones `prepare`
+    /// found.
+    fn check(&self, tree: &Tree) -> Result<(), FsError> {
+        let now = match tree.walk_parents(self.into)? {
+            Walk::Found { parents, .. } | Walk::Partial { parents, .. } => parents,
+        };
+        match self.parents.iter().zip(&now).position(|(a, b)| a != b) {
+            None if now.len() == self.parents.len() => Ok(()),
+            depth => Err(stale(
+                StaleWhat::Parent {
+                    depth: depth.unwrap_or_else(|| now.len().min(self.parents.len())),
+                },
+                self.into,
+            )),
+        }
+    }
+}
+
 enum PendingOp<'a> {
     Fs(FsOp<'a>),
     /// The observation `prepare_read` made, checked again in `execute`.
     Read {
         expect: Observation,
         max_bytes: u64,
+    },
+    /// A `Capture` or `Backup`, with the destination `prepare` found.
+    Capture {
+        op: FsOp<'a>,
+        dest: Dest<'a>,
     },
 }
 
@@ -819,6 +868,10 @@ impl<'a> Prepared<'a> for Pending<'a> {
             match op {
                 PendingOp::Read { expect, max_bytes } => read(&guard, &expect, max_bytes)?,
                 PendingOp::Fs(op) => execute_op(&mut guard, op)?,
+                PendingOp::Capture { op, dest } => {
+                    dest.check(&guard)?;
+                    execute_op(&mut guard, op)?
+                }
             }
         };
         Ok(Box::new(Done { tree, effect }))
@@ -1428,10 +1481,17 @@ impl FsMutate for MemFs {
                 | FsOp::SetMode { expect, .. }
                 | FsOp::CreateDir { expect, .. }
                 | FsOp::RemoveDir { expect }
-                | FsOp::Capture { expect, .. }
-                | FsOp::Backup { expect, .. }
                 | FsOp::RemoveTree { expect, .. } => {
                     tree.check(expect)?;
+                }
+                FsOp::Capture { expect, into } | FsOp::Backup { expect, into, .. } => {
+                    tree.check(expect)?;
+                    let dest = Dest::find(&tree, into)?;
+                    drop(tree);
+                    return Ok(Box::new(Pending {
+                        tree: Rc::clone(&self.tree),
+                        op: PendingOp::Capture { op, dest },
+                    }));
                 }
             }
         }

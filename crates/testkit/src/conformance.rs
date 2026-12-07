@@ -48,6 +48,9 @@ pub trait Fixture {
     /// The target of a symbolic link; `None` when it is missing or not a
     /// link.
     fn read_link(&self, path: &str) -> Option<String>;
+
+    /// Moves an entry to a new name in place, keeping its identity.
+    fn put_rename(&self, from: &str, to: &str);
 }
 
 impl Fixture for MemFs {
@@ -84,6 +87,10 @@ impl Fixture for MemFs {
     fn read_link(&self, path: &str) -> Option<String> {
         MemFs::read_link(self, path)
     }
+
+    fn put_rename(&self, from: &str, to: &str) {
+        self.rename(from, to);
+    }
 }
 
 /// Runs every check.
@@ -100,6 +107,7 @@ pub fn run_all<F: Fixture>(make: impl Fn() -> F) {
     read_checks_the_prepare_observation(&make);
     confirm_checks_content_and_mode(&make);
     symlink_takeover_and_restore(&make);
+    capture_checks_the_destination_parent(&make);
 }
 
 fn path(text: &str) -> HomePath {
@@ -676,4 +684,107 @@ pub fn symlink_takeover_and_restore<F: Fixture>(make: impl Fn() -> F) {
         observe(&fx, ".config/dir").kind(),
         Some(EntryKind::Directory)
     );
+}
+
+/// At `BeforeCapture`, the directory a snapshot or backup goes into is
+/// moved away and an empty one takes its place. `Capture` and `Backup`
+/// (a copy, or a hard link to a link) report `Stale(Parent)` without
+/// writing into either directory.
+pub fn capture_checks_the_destination_parent<F: Fixture>(make: impl Fn() -> F) {
+    // (the directory to swap, the destination under it)
+    let swaps = [
+        ("snap", "snap/app.conf"),
+        ("snap", "snap/a/app.conf"),
+        ("snap/a", "snap/a/app.conf"),
+    ];
+    for (swap, dest) in swaps {
+        for kind in ["capture", "backup-copy", "backup-link"] {
+            let fx = make();
+            fx.put_file(".config/app.conf", b"ours");
+            fx.put_file("dotfiles/app.conf", b"theirs");
+            fx.put_symlink(".config/link.conf", "../dotfiles/app.conf");
+            fx.put_dir(dest.rsplit_once('/').map_or("", |(dir, _)| dir));
+            let lock = lock(&fx);
+            let bound = lock.bind(fx.fs()).unwrap_or_else(|e| panic!("bind: {e}"));
+
+            let source = if kind == "backup-link" {
+                ".config/link.conf"
+            } else {
+                ".config/app.conf"
+            };
+            let seen = observe(&fx, source);
+            let into = path(dest);
+            let op = match kind {
+                "capture" => FsOp::Capture {
+                    expect: &seen,
+                    into: &into,
+                },
+                _ => FsOp::Backup {
+                    expect: &seen,
+                    into: &into,
+                    copy: kind == "backup-copy",
+                },
+            };
+            let prepared = bound
+                .prepare(op)
+                .unwrap_or_else(|e| panic!("{kind} into {dest}: prepare: {e}"));
+            let moved = format!("{swap}-moved");
+            fx.put_rename(swap, &moved);
+            fx.put_dir(dest.rsplit_once('/').map_or("", |(dir, _)| dir));
+            let err = match prepared.execute() {
+                Ok(_) => panic!("{kind} into {dest} after moving {swap}: expected Stale"),
+                Err(err) => err,
+            };
+            assert!(
+                matches!(err.kind, FsErrorKind::Stale(StaleWhat::Parent { .. })),
+                "{kind} into {dest} after moving {swap}: {err}"
+            );
+            assert_eq!(err.applied, Applied::No, "{kind} into {dest}");
+            let old_dest = format!("{moved}{}", &dest[swap.len()..]);
+            for left in [dest, old_dest.as_str()] {
+                assert_eq!(
+                    observe(&fx, left).kind(),
+                    None,
+                    "{kind} into {dest}: {left} was written"
+                );
+            }
+            assert_eq!(fx.read(".config/app.conf").as_deref(), Some(&b"ours"[..]));
+            assert_eq!(
+                fx.read_link(".config/link.conf").as_deref(),
+                Some("../dotfiles/app.conf")
+            );
+        }
+    }
+
+    // The destination is checked in `prepare` too.
+    let fx = make();
+    fx.put_file(".config/app.conf", b"ours");
+    fx.put_file("snap/app.conf", b"old");
+    fx.put_symlink("link", "snap");
+    let lock = lock(&fx);
+    let bound = lock.bind(fx.fs()).unwrap_or_else(|e| panic!("bind: {e}"));
+    let seen = observe(&fx, ".config/app.conf");
+    let prepare_err = |into: &str| {
+        let into = path(into);
+        match bound.prepare(FsOp::Capture {
+            expect: &seen,
+            into: &into,
+        }) {
+            Ok(_) => panic!("capture into {into}: expected an error from prepare"),
+            Err(err) => err,
+        }
+    };
+    assert_eq!(
+        prepare_err("snap/app.conf").kind,
+        FsErrorKind::AlreadyExists
+    );
+    assert!(matches!(
+        prepare_err("none/app.conf").kind,
+        FsErrorKind::Stale(StaleWhat::Parent { depth: 0 })
+    ));
+    assert!(matches!(
+        prepare_err("link/new.conf").kind,
+        FsErrorKind::LinkInPath { .. }
+    ));
+    assert_eq!(fx.read("snap/app.conf").as_deref(), Some(&b"old"[..]));
 }
