@@ -64,6 +64,11 @@ fn mem_fs_symlink_takeover_and_restore() {
 }
 
 #[test]
+fn mem_fs_capture_checks_the_destination_parent() {
+    conformance::capture_checks_the_destination_parent(MemFs::new);
+}
+
+#[test]
 fn mem_fs_passes_the_whole_suite() {
     conformance::run_all(MemFs::new);
 }
