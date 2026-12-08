@@ -37,7 +37,7 @@ A-13 是審查者列在最後、沒有編號的「圖與程式不一致」，我
 | B-05 | `HeldDir::work_dir` 要求 adapter 提供原生的 fd 或路徑，port 的形狀由 git 子程序決定 | DIP | 屬實，但是刻意的設計 | 建議拒絕 | 讓 git 在持有的目錄 handle 中執行，是 §6.3 防 TOCTOU 的核心，屬於 SDS §2.3 列出的人類決策（三平台威脅模型）。改成不透明識別，會把安全相關的對應移到 core 的檢查之外。第一版只有系統 git 一種實作（YAGNI），假 adapter 也能提供暫存目錄的 fd | `ports/mod.rs:208`；§6.3 |
 | B-06 | `FsMutate::hold_dir` 的回傳值沒有借用 `BindProof`，可在鎖定釋放後繼續持有 | 資訊隱藏 | 不屬實：`BindProof` 的欄位私有，`BoundFs` 也不提供它，core 以外拿不到證明，只能經由 `BoundFs::hold_dir` 呼叫，而它的回傳值綁在 `WriteLock` 的借用 `'a` 上 | 建議拒絕 | 描述的誤用無法從呼叫端發生；簽章不一致只在 adapter 內部可見 | `ports/lock.rs:33`、`ports/lock.rs:120` |
 | B-07 | `StagedTemp` 在 `TempJournal::finish` 之後仍可使用 | 資訊隱藏 | 屬實，但只有 core 內部的錯誤才會發生 | 建議拒絕 | `StagedTemp` 只能由 `journal` 建立（§11.3 的測試檢查呼叫位置），誤用需要 core 自己的流程寫錯，由流程測試涵蓋。加上生命週期會擴散到 `FsOp` 與 `StateStore::commit` 已凍結的介面，成本大於效益（KISS） | `ports/temp.rs:16`；`tests/architecture.rs` |
-| B-08 | `read_file` 以 `unwrap_or_default()` 把缺少的內容當成空檔 | LSP | 屬實 | **建議接受（縮小範圍，已實作）** | 不新增 `PreparedRead` 型別（要改四個 adapter），改為 `content` 為 `None` 時回傳 `FsErrorKind::Io`。空檔是 `Some(vec![])`，`None` 只代表 adapter 違反後置條件 | 分支 `fix/read-file-requires-content`：commit `215909e`、`1235ae4`；測試 `ports::tests::read_file_rejects_a_confirmed_read_without_content` |
+| B-08 | `read_file` 以 `unwrap_or_default()` 把缺少的內容當成空檔 | LSP | 屬實 | **建議接受（縮小範圍，已實作）** | 不新增 `PreparedRead` 型別（要改四個 adapter），改為 `content` 為 `None` 時回傳 `FsErrorKind::Io`。空檔是 `Some(vec![])`，`None` 只代表 adapter 違反後置條件 | #33：commit `215909e`、`1235ae4`；測試 `ports::tests::read_file_rejects_a_confirmed_read_without_content` |
 | B-09 | `Observation` 可以表示沒有版本的一般檔案 | LSP | 屬實：欄位公開，`EntryState::Present { kind: Regular, version: None }` 可以建立 | 建議拒絕 | 改成型別保證要重寫觀測型別與所有 adapter。這條後置條件已由 adapter 共用的合約測試檢查（`confirm_checks_content_and_mode`），每個 adapter 都要通過 | `ports/observe.rs:119`；`testkit/src/conformance.rs:548` |
 | B-10 | `LoadedState` 的紀錄與觀測可以分別替換，組出錯誤的提交基準 | 資訊隱藏 | 屬實：兩個欄位都是 `pub` | 建議接受 | 改為私有欄位加唯讀存取，只由 `StateStore::load` 與 `commit` 產生；與 D11 移除 `ApplyPlan::state()` 的方向一致，成本低 | `state/mod.rs:88` |
 | B-11 | `SnapshotId::new` 公開，可以把其他批次的快照編號交給 `record` | 資訊隱藏 | 部分屬實：建構函式確實公開；但一次執行只有一個批次，跨批次混用在實際流程中不會發生 | 建議接受（縮小範圍） | 只把 `SnapshotId::new` 改成 `pub(crate)`，讓 core 以外無法偽造。不採用綁定批次的 `SnapshotRef`（YAGNI） | `recovery/mod.rs:29` |
@@ -68,6 +68,6 @@ A-13 是審查者列在最後、沒有編號的「圖與程式不一致」，我
 
 B-08（A-01）：`FsObserve::read_file` 在 `confirm` 沒有附上內容時回傳 `FsErrorKind::Io`，不再當成空檔。
 
-- 分支 `fix/read-file-requires-content`，commit `215909e`（程式與測試）、`1235ae4`（§4.10 文件）。rebase 後 hash 會改變，合併時更新本欄
+- #33（分支 `fix/read-file-requires-content`），commit `215909e`（程式與測試）、`1235ae4`（§4.10 文件）。rebase 後 hash 會改變，合併時更新本欄
 - 先寫測試並確認失敗，再修改程式：`cargo test -p rosamta-core --lib read_file_rejects` 由失敗轉為通過
-- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全部通過；三平台 CI 的紀錄於 PR 建立後補上
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全部通過。三平台 CI（Ubuntu、macOS、Windows 的 `check` 與四個 Release build）也全部通過：[run 48003275533](https://github.com/accidental-two-timer-sam-woof/rosamta-waterfall/actions/runs/48003275533)
