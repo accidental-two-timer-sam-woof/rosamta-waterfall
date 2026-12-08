@@ -1264,7 +1264,8 @@ pub trait FsObserve {
     /// confirm 重新走訪（§6.3）。其他類型以 FsErrorKind::NotRegular 失敗。
     /// 檔案超過 max_bytes 時，execute 以 FsErrorKind::TooLarge 失敗，不讀入內容。
     fn prepare_read<'a>(&'a self, at: &HomePath, max_bytes: u64) -> Result<Box<dyn Prepared<'a> + 'a>, FsError>;
-    /// prepare_read 的三次呼叫連續執行，中間沒有同步點。
+    /// prepare_read 的三次呼叫連續執行，中間沒有同步點。confirm 沒有附上內容時以 FsErrorKind::Io 失敗：
+    /// 空檔的內容是 Some(vec![])，None 表示 adapter 違反讀取的後置條件，不能當成空檔。
     fn read_file(&self, at: &HomePath, max_bytes: u64) -> Result<(Vec<u8>, Observation), FsError> { /* … */ }
 }
 
