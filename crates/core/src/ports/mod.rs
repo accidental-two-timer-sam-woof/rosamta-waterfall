@@ -114,10 +114,15 @@ pub trait FsObserve {
     ) -> Result<Box<dyn Prepared<'a> + 'a>, FsError>;
 
     /// The three calls of [`FsObserve::prepare_read`] with no
-    /// synchronization point between them.
+    /// synchronization point between them. Fails with [`FsErrorKind::Io`]
+    /// when `confirm` returns no content: an empty file is `Some(vec![])`,
+    /// so `None` means the adapter broke the read contract (§4.10).
     fn read_file(&self, at: &HomePath, max_bytes: u64) -> Result<(Vec<u8>, Observation), FsError> {
         let outcome = self.prepare_read(at, max_bytes)?.execute()?.confirm()?;
-        Ok((outcome.content.unwrap_or_default(), outcome.result))
+        match outcome.content {
+            Some(bytes) => Ok((bytes, outcome.result)),
+            None => Err(FsError::new(FsErrorKind::Io, at.clone())),
+        }
     }
 }
 
@@ -234,8 +239,61 @@ pub fn is_temp_name(name: &str) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// An adapter whose read confirms with `content` left out.
+    struct ReadWithoutContent;
+
+    impl<'a> Prepared<'a> for ReadWithoutContent {
+        fn execute(self: Box<Self>) -> Result<Box<dyn Executed + 'a>, FsError> {
+            Ok(self)
+        }
+    }
+
+    impl Executed for ReadWithoutContent {
+        fn confirm(self: Box<Self>) -> Result<OpOutcome, FsError> {
+            let at = HomePath::parse(".config/app.conf").unwrap();
+            let observed =
+                Observation::regular_for_tests(at, vec![], FileId::unix(1, 2), b"", None);
+            Ok(OpOutcome::new(observed))
+        }
+    }
+
+    impl FsObserve for ReadWithoutContent {
+        fn inspect(&self, _: &HomePath, _: Content) -> Result<FileInspection, FsError> {
+            unreachable!()
+        }
+        fn list_dir(&self, _: &HomePath) -> Result<Vec<DirEntry>, FsError> {
+            unreachable!()
+        }
+        fn location_key(&self, _: &HomePath) -> Result<LocationKey, FsError> {
+            unreachable!()
+        }
+        fn case_sensitive(&self, _: &HomePath) -> Result<bool, FsError> {
+            unreachable!()
+        }
+        fn list_tree(&self, _: &HomePath) -> Result<TreeListing, FsError> {
+            unreachable!()
+        }
+        fn prepare_read<'a>(
+            &'a self,
+            _: &HomePath,
+            _: u64,
+        ) -> Result<Box<dyn Prepared<'a> + 'a>, FsError> {
+            Ok(Box::new(ReadWithoutContent))
+        }
+    }
+
+    #[test]
+    fn read_file_rejects_a_confirmed_read_without_content() {
+        let at = HomePath::parse(".config/app.conf").unwrap();
+        let err = ReadWithoutContent.read_file(&at, 1024).unwrap_err();
+        assert_eq!(err.kind, FsErrorKind::Io);
+        assert_eq!(err.at, at);
+        assert_eq!(err.applied, Applied::No);
+    }
 
     #[test]
     fn temp_names_follow_the_journal_format() {
