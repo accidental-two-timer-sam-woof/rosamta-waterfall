@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use super::{
     Assignment, EffectiveConfig, LoadedFile, Manifest, ModuleDecl, ModuleSet, OutputDefinition,
-    Profile, ProfileRule,
+    PlatformTargets, Profile, ProfileRule,
 };
 use crate::diag::{Origin, SourceLocation};
 use crate::name::OutputName;
@@ -61,6 +61,14 @@ impl EffectiveConfigBuilder {
     /// An output that errors kept out of the manifest.
     pub fn declared_with_errors(mut self, name: OutputName) -> Self {
         self.declared_with_errors.insert(name);
+        self
+    }
+
+    /// An output that errors kept out of the manifest while its `target`
+    /// was valid. It is also declared with errors.
+    pub fn broken_target(mut self, name: OutputName, targets: PlatformTargets) -> Self {
+        self.declared_with_errors.insert(name.clone());
+        self.manifest.broken_targets.insert(name, targets);
         self
     }
 
@@ -121,5 +129,21 @@ mod tests {
         assert!(!config.is_complete());
         assert!(config.is_declared(&hidden));
         assert!(config.manifest.get(&hidden).is_none());
+        assert_eq!(config.manifest.broken_targets().count(), 0);
+    }
+
+    #[test]
+    fn broken_target_keeps_the_target_out_of_the_outputs() {
+        let name: OutputName = "app".parse().unwrap();
+        let targets = PlatformTargets::default();
+        let config = EffectiveConfig::builder()
+            .broken_target(name.clone(), targets.clone())
+            .broken(Origin::Builtin("builtin:test"))
+            .build();
+        assert!(config.is_declared(&name));
+        assert!(config.manifest.get(&name).is_none());
+        assert_eq!(config.manifest.outputs().count(), 0);
+        let kept: Vec<_> = config.manifest.broken_targets().collect();
+        assert_eq!(kept, vec![(&name, &targets)]);
     }
 }

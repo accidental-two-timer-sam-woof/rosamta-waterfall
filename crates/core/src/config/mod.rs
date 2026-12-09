@@ -71,6 +71,9 @@ pub struct Manifest {
     outputs: BTreeMap<OutputName, OutputDefinition>,
     /// Built-in outputs with `removed = true` (§5.13).
     removed_builtins: BTreeMap<OutputName, SourceLocation>,
+    /// Outputs that errors kept out of `outputs` while their merged
+    /// `target` was valid (§4.3).
+    broken_targets: BTreeMap<OutputName, PlatformTargets>,
 }
 
 impl Manifest {
@@ -85,6 +88,13 @@ impl Manifest {
 
     pub fn removed_builtins(&self) -> impl Iterator<Item = (&OutputName, &SourceLocation)> {
         self.removed_builtins.iter()
+    }
+
+    /// Only for the target checks (§4.6, §4.12), so that one preflight
+    /// still reports collisions with an output that has other errors
+    /// (USE-004). Not for planning or queries.
+    pub fn broken_targets(&self) -> impl Iterator<Item = (&OutputName, &PlatformTargets)> {
+        self.broken_targets.iter()
     }
 }
 
