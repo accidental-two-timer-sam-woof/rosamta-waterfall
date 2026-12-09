@@ -6,7 +6,7 @@
 
 需求範圍、優先序與驗收條件以 [SRS](../02-srs/srs.md) 為準。本文件定義[初步設計](../03-preliminary-design/uml.md)與[設計分析](../04-design-analysis/design-analysis.md)的介面、格式與演算法。各階段的對應見 §12。
 
-HW5 的軟體設計規格書（SDS）由本文件整理而成，交件版本的 PDF 放在 Release [`hw5-sds-v1.0`](https://github.com/accidental-two-timer-sam-woof/rosamta-waterfall/releases/tag/hw5-sds-v1.0)。它是 HW5 的交件紀錄，之後不跟著本文件修改；SDS 第 6 節建議的修改（W-1–W-8）已寫回本文件，設計以本文件為準。SDS 的 7 張圖，Mermaid 原始碼放在 [`sds/`](sds/)。
+HW5 的軟體設計規格書（SDS）由本文件整理而成，各版的 PDF 放在 Release，最新版是 [`hw5-sds-v1.2`](https://github.com/accidental-two-timer-sam-woof/rosamta-waterfall/releases/tag/hw5-sds-v1.2)。SDS 是各階段的定稿紀錄，不會跟著本文件隨時更新，設計以本文件為準。SDS 的 7 張圖，Mermaid 原始碼放在 [`sds/`](sds/)。
 
 ### 1.2 第一版範圍
 
@@ -238,7 +238,7 @@ core 的 module 分成四層。依賴只能指向較低的層，或下表「可�
 
 ### 3.4 實作對照
 
-`feat/project-scaffold` 分支上的實作是在 SDS 之前寫的，沒有 SDS 第 6 節的修改（§1.1），介面、模組與檔案格式都和本文件不同。這份實作已經廢棄，不會合併進 `main`，重寫時只當作參考。
+`feat/project-scaffold` 分支上的實作是在 SDS 之前寫的，介面、模組與檔案格式都和本文件不同。這份實作已經廢棄，不會合併進 `main`，重寫時只當作參考。
 
 新的實作照本文件從頭寫起：先建立 Layer 0 的型別與 trait，再依 §3.2 的層級往上實作。實作改變介面、資料格式或行為時，請在同一個 PR 更新本文件的對應章節及 [uml.md](uml.md) 中受影響的圖。
 
