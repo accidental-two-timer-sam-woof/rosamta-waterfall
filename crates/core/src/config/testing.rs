@@ -58,9 +58,11 @@ impl EffectiveConfigBuilder {
         self
     }
 
-    /// An output that errors kept out of the manifest.
-    pub fn declared_with_errors(mut self, name: OutputName) -> Self {
+    /// An output that errors kept out of the manifest. `origin` is the file
+    /// with those errors, so `is_complete` is false (§4.3).
+    pub fn declared_with_errors(mut self, name: OutputName, origin: Origin) -> Self {
         self.declared_with_errors.insert(name);
+        self.broken.insert(origin);
         self
     }
 
@@ -123,8 +125,7 @@ mod tests {
 
         let hidden: OutputName = "broken".parse().unwrap();
         let config = EffectiveConfig::builder()
-            .declared_with_errors(hidden.clone())
-            .broken(Origin::Builtin("builtin:test"))
+            .declared_with_errors(hidden.clone(), Origin::Builtin("builtin:test"))
             .build();
         assert!(!config.is_complete());
         assert!(config.is_declared(&hidden));
