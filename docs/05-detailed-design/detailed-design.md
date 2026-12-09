@@ -1294,8 +1294,8 @@ pub trait FsMutate: FsObserve + FsIdentity {
     fn hold_dir<'a>(&'a self, proof: &BindProof<'_>, expect: &Observation) -> Result<Box<dyn HeldDir + 'a>, FsError>;
     /// 附加一行到 journal（§6.5）並 fsync。
     fn append_line(&self, proof: &BindProof<'_>, file: &HomePath, line: &str) -> Result<(), FsError>;
-    /// 綁定的操作（§6.3）：三次呼叫。
-    fn prepare<'a>(&'a self, proof: &BindProof<'_>, op: FsOp<'a>) -> Result<Box<dyn Prepared<'a> + 'a>, FsError>;
+    /// 綁定的操作（§6.3）：三次呼叫。結果借用 proof，所以不會比 WriteLock 活得久。
+    fn prepare<'a>(&'a self, proof: &'a BindProof<'_>, op: FsOp<'a>) -> Result<Box<dyn Prepared<'a> + 'a>, FsError>;
     /// 與 at 同一目錄的暫存檔名稱：.<名稱>.rosamta-tmp.<程序編號>.<序號>（§5.1）。
     fn raw_temp_name(&self, proof: &BindProof<'_>, at: &HomePath) -> HomePath;
     /// 依 dir_id 核對父目錄，驗證 name 符合暫存檔格式且為一般檔案（不跟隨連結）後直接刪除；
@@ -1304,7 +1304,7 @@ pub trait FsMutate: FsObserve + FsIdentity {
     fn remove_temp(&self, proof: &BindProof<'_>, parent: Option<&HomePath>, dir_id: &PersistentId, name: &str) -> Result<(), FsError>;
 }
 
-/// Executed 帶有與 Prepared 相同的生命週期，仍借用 BoundFs 與 WriteLock（見下方）。
+/// 'a 是對實作的借用，由 FsMutate::prepare 產生時也包含對 BindProof 的借用；Executed 沿用同一個 'a（見下方）。
 pub trait Prepared<'a> { fn execute(self: Box<Self>) -> Result<Box<dyn Executed + 'a>, FsError>; }
 pub trait HeldDir {
     fn at(&self) -> &HomePath;
@@ -1337,7 +1337,7 @@ platform 的實作與 testkit 的 `FaultFs`、`RecordingFs` 都實作全部四�
 | `execute` | 3：系統呼叫；取代與刪除另含交換或移開後的核對，不符時換回原位 | `AfterOperation`；擷取快照與製作備份為 `AfterCapture` |
 | `confirm` | 4、5：再從 home 走訪，確認路徑仍通往持有的目錄，目標是預期的結果；路徑已改變時經由 handle 復原 | — |
 
-`Prepared<'a>` 回傳的 `Executed` 帶有同一個生命週期 `'a`，所以 `Executed` 也借用 `BoundFs` 與它背後的 `WriteLock`。`confirm` 遇到 `PathMoved` 時會經由 handle 執行復原寫入，這個綁定讓編譯器擋下「釋放獨占鎖定後仍呼叫 `confirm`」的寫法。
+`Prepared<'a>` 的 `'a` 是對實作的借用；由 `FsMutate::prepare` 或 `BoundFs::prepare` 產生時，也包含對 `BindProof` 的借用。`execute` 回傳的 `Executed` 沿用同一個 `'a`，所以寫入操作的 `Executed` 仍借用 `BindProof` 與它背後的 `WriteLock`。寫入操作的 `confirm` 遇到 `PathMoved` 時，可能需要經由 handle 復原寫入，這個綁定讓編譯器擋下「釋放獨占鎖定後仍呼叫 `confirm`」的寫法。`prepare_read` 只讀取，它的 `Prepared<'a>` 只借用實作，不涉及鎖定。
 
 ```rust
 pub enum FsOp<'a> {
