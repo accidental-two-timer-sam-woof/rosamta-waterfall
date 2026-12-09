@@ -415,11 +415,14 @@ pub struct LoadedFile { pub origin: Origin, pub text: String, pub observation: O
 pub struct Manifest {
     outputs: BTreeMap<OutputName, OutputDefinition>,      // 合併內建宣告與覆寫後的有效輸出
     removed_builtins: BTreeMap<OutputName, SourceLocation>, // removed = true 的內建輸出（§5.13）
+    broken_targets: BTreeMap<OutputName, PlatformTargets>,  // 有錯誤而未進入 outputs、但 target 沒錯的輸出（§4.3）
 }
 impl Manifest {
     pub fn get(&self, name: &OutputName) -> Option<&OutputDefinition>;
     pub fn outputs(&self) -> impl Iterator<Item = &OutputDefinition>; // 依名稱排序
     pub fn removed_builtins(&self) -> impl Iterator<Item = (&OutputName, &SourceLocation)>;
+    /// 只供目標的檢查使用（§4.6、§4.12），不用於規劃或查詢。
+    pub fn broken_targets(&self) -> impl Iterator<Item = (&OutputName, &PlatformTargets)>;
 }
 
 pub struct OutputDefinition {
@@ -652,7 +655,7 @@ pub mod schema {
 - 本機設定不存在時為空；`profile.toml` 不存在時 `Profile` 為空；`modules/` 不存在時沒有使用者模組；`manifest.toml` 不存在是錯誤（§5.4）。
 - `modules/` 依 §5.5 遞迴讀取所有 `*.toml`，其他副檔名略過。檔案依路徑排序後讀取，但結果與順序無關：同一模組在兩個檔案宣告是錯誤，不由順序決定。
 - 內建輸出依 §5.4 與覆寫合併：以屬性為單位，`target` 的表格形式依平台合併；`removed = true` 的內建輸出不進入 `Manifest::get`，只列在 `removed_builtins`（§5.13）。
-- 語法錯誤時，該檔案只回報語法錯誤，整個檔案不進入結果。語法正確時，每個輸出表格、模組宣告與 Profile 條件分別檢查，一個表格的錯誤不影響其他表格。有錯誤的輸出不進入 `Manifest`，但 `is_declared` 仍認得它的名稱。
+- 語法錯誤時，該檔案只回報語法錯誤，整個檔案不進入結果。語法正確時，每個輸出表格、模組宣告與 Profile 條件分別檢查，一個表格的錯誤不影響其他表格。有錯誤的輸出不進入 `Manifest`，但 `is_declared` 仍認得它的名稱。錯誤不在 `target` 時（例如只有 `permissions` 不合法），合併後的 `target` 另外留在 `broken_targets`，讓同一次預檢仍能檢查它與其他輸出的碰撞（USE-004）。
 - 有任何錯誤時 `is_complete()` 為 `false`。套用與查詢依此決定是否繼續（§4.6、§4.9）。
 - `target` 與 `source` 只檢查語法（`RawPath::parse`），三個平台的 `target` 都檢查。展開要用到目前主機的環境變數，由預檢處理（§4.6）。
 
@@ -933,7 +936,7 @@ impl PreflightChecker {
 | 輸入 | 必填欄位有最終值；缺少時指出欄位宣告所在的檔案（04 §2） | FR-PLN-008 | `preflight.missing-value` |
 | 輸入 | Profile 的 `enable` 列出不存在的輸出（警告，§5.7） | — | `preflight.unknown-output` |
 | 輸入 | 啟用的輸出有目前平台的 `target` | FR-MAN-008 | `preflight.no-target` |
-| 輸入 | 啟用輸出的 `target` 能展開，結果在 home 內（§6.1） | FR-MAN-009、FR-MAN-010 | `preflight.target-path` |
+| 輸入 | 啟用輸出的 `target` 能展開，結果在 home 內（§6.1），包括 `Manifest::broken_targets` 中的輸出（§4.3） | FR-MAN-009、FR-MAN-010 | `preflight.target-path` |
 | 輸入 | 啟用輸出的來源都已載入、編譯。錯誤由 `SourceLoader::load` 回報（§4.5），這裡只確認每個啟用輸出都在 `sources` 中 | FR-PLN-007、USE-003 | `template.*` |
 | 輸入 | 範本的 `requires` 與模組的格式版本相容（§5.9） | FR-TPL-005 | `preflight.incompatible-template` |
 | 輸入 | 範本沒有引用不存在的模組、欄位或 `host` 屬性，包括不會執行的分支（§2.3） | USE-003 | `template.unknown-reference` |
@@ -1701,7 +1704,7 @@ C3 的 `action`、`disposition` 在本節以 enum 表示，保留原因隨 `Reta
 
 **後置條件**：
 
-- `targets`：每個啟用、在 manifest 中、有目前平台 `target` 且能展開的輸出一項。無法展開的不列入，由 `check_inputs` 回報。`key` 經由 `FsObserve::location_key` 取得；上層目錄是連結時為 `LinkInPath`，`check_targets` 回報 `preflight.linked-parent`，其他走訪錯誤回報 `preflight.target-path`。保留位置來自 `Layout::reserved`。
+- `targets`：每個啟用、在 manifest 中或在 `Manifest::broken_targets` 中、有目前平台 `target` 且能展開的輸出一項。無法展開的不列入，由 `check_inputs` 回報。`key` 經由 `FsObserve::location_key` 取得；上層目錄是連結時為 `LinkInPath`，`check_targets` 回報 `preflight.linked-parent`，其他走訪錯誤回報 `preflight.target-path`。保留位置來自 `Layout::reserved`。
 - 期望內容：範本以 `render` 渲染，原樣複製直接沿用 `LoadedSource::Verbatim` 的位元組，不再讀取來源。`metadata().mode` 只在輸出宣告了權限，而且平台是 Linux 或 macOS 時有值（§5.10）。渲染錯誤記在 `diags`，該輸出不進入計畫，`plan` 回傳 `Err`。
 - 觀測：每個啟用輸出的目標與每筆紀錄的目標各觀測一次（`inspect`）。`keep_current` 為 `false` 時不保留內容，只計算 SHA-256；為 `true` 時以 `Content::Keep` 讀取，`max_bytes` 是 `budget` 剩下的額度。
 - 記憶體預算：累計值從 `budget.used_bytes` 開始。每渲染一個期望內容、每讀入一個目前內容，就把位元組數加到累計值。原樣複製的期望內容已在載入時計入 `used_bytes`（§4.15 第 4 步），不再重複計入。累計值超過 `budget.max_total_bytes` 時，立刻停止渲染與讀取後續的項目，回報錯誤 `plan.budget-exceeded`，列出累計值與最大的幾個輸出，`plan` 回傳 `Err`。上限檢查在配置記憶體之前：`Content::Keep` 以剩下的額度為上限，渲染結果另有 16 MiB 的上限（§4.5），因此超過時最多多用一個輸出的記憶體。500 個輸出各數 MB 時也不會一次配置數 GB。
@@ -3797,7 +3800,7 @@ DC-002 的驗收（記錄初始化並套用時建立與修改的所有檔案）�
 | USE-001 | 沒有子指令讀取標準輸入；clippy 禁用 `std::io::stdin` | §9.8、§11.3 |
 | USE-002 | 沒有啟用互動的選項；驗收條件的處理見 §12.3 | §9.2、§12.3 |
 | USE-003 | `SourceLoader` 回報範本的位置，`Diagnostic` 附修正提示 | §2.3、§4.1、§4.5、§9.5 |
-| USE-004 | `PreflightChecker` 的三個階段都執行後才回報 | §4.6、§4.15 |
+| USE-004 | `PreflightChecker` 的三個階段都執行後才回報；有錯的輸出仍保留 `target` 檢查碰撞 | §4.3、§4.6、§4.15 |
 | SEC-001 | 狀態檔只記錄比較基準 | §4.12、§5.10 |
 | SEC-002 | 路徑中的連結一律拒絕；目標是連結時依未受管理處理 | §4.6、§4.12、§6.1、§6.3、§7.4 |
 | SEC-003 | 接管備份是原檔的 hard link，或複製後設成原權限 | §5.12、§6.5 |
