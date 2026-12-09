@@ -485,7 +485,7 @@ classDiagram
 
 ## 7. 詳細類別圖 D5：檔案系統與狀態
 
-對應 §4.10、§4.11。檔案系統依使用者分成四個 trait。`StagedTemp` 只由 `TempJournal::stage` 建立（D6），名稱已登記在 journal。`FsMutate` 的每個寫入方法都要求 `BindProof`，它只能由 `WriteLock::bind` 建立；清理暫存檔的 `remove_temp` 不接收 `StagedTemp`，核對父目錄身分、名稱格式與一般檔案後直接刪除，`parent` 為 `None` 時表示 home 根目錄本身；`WriteLock` 只由 core 的 `acquire` 建立，`acquire` 呼叫 `FsLockAcquire::lock_exclusive` 準備狀態目錄並取得鎖定，被共享鎖定擋住時最多重試 500 ms。`FsLockProbe` 探測到 `Free` 時帶回 `SharedGuard`，持有到掃描 `txn/` 結束（§6.7）。`bind` 核對實作的 `InstanceToken` 與取得鎖定時的相同。綁定的操作分成 `prepare`、`execute`、`confirm` 三次呼叫，同步點落在呼叫之間（E1）。`Prepared<'a>` 回傳的 `Executed` 帶有同一個生命週期，仍借用 `BoundFs` 與 `WriteLock`，所以釋放獨占鎖定後無法再呼叫會在 `PathMoved` 時復原寫入的 `confirm`。
+對應 §4.10、§4.11。檔案系統依使用者分成四個 trait。`StagedTemp` 只由 `TempJournal::stage` 建立（D6），名稱已登記在 journal。`FsMutate` 的每個寫入方法都要求 `BindProof`，它只能由 `WriteLock::bind` 建立；清理暫存檔的 `remove_temp` 不接收 `StagedTemp`，核對父目錄身分、名稱格式與一般檔案後直接刪除，`parent` 為 `None` 時表示 home 根目錄本身；`WriteLock` 只由 core 的 `acquire` 建立，`acquire` 呼叫 `FsLockAcquire::lock_exclusive` 準備狀態目錄並取得鎖定，被共享鎖定擋住時最多重試 500 ms。`FsLockProbe` 探測到 `Free` 時帶回 `SharedGuard`，持有到掃描 `txn/` 結束（§6.7）。`bind` 核對實作的 `InstanceToken` 與取得鎖定時的相同。綁定的操作分成 `prepare`、`execute`、`confirm` 三次呼叫，同步點落在呼叫之間（E1）。`Prepared<'a>` 回傳的 `Executed` 帶有同一個生命週期。寫入操作的 `confirm` 遇到 `PathMoved` 時，可能需要復原寫入；`FsMutate::prepare` 與 `BoundFs::prepare` 的 `'a` 包含對 `BindProof` 的借用，所以寫入操作的 `Executed` 仍借用 `WriteLock`，釋放獨占鎖定後無法再呼叫 `confirm`。`prepare_read` 只借用實作，不涉及鎖定。
 
 ```mermaid
 classDiagram
