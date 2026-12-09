@@ -1303,7 +1303,7 @@ pub trait FsMutate: FsObserve + FsIdentity {
     /// 與 at 同一目錄的暫存檔名稱：.<名稱>.rosamta-tmp.<程序編號>.<序號>（§5.1）。
     fn raw_temp_name(&self, proof: &BindProof<'_>, at: &HomePath) -> HomePath;
     /// 依 dir_id 核對父目錄，驗證 name 符合暫存檔格式且為一般檔案（不跟隨連結）後直接刪除；
-    /// 目標已不存在時視為成功（冪等）。供 TempJournal::finish 與 clean_stale 清理使用。
+    /// 目標或父目錄已不存在時視為成功（冪等）。供 TempJournal::finish 與 clean_stale 清理使用。
     /// parent 為 None 表示暫存檔直接位於 home 根目錄（HomePath 不允許空路徑），Some(dir) 為 home 下的子目錄。
     fn remove_temp(&self, proof: &BindProof<'_>, parent: Option<&HomePath>, dir_id: &PersistentId, name: &str) -> Result<(), FsError>;
 }
@@ -1396,11 +1396,11 @@ pub struct SecurityInfo { /* Linux 與 macOS 的權限位元，或 Windows 的 D
 - `written` 由實作在寫入暫存檔時計算，是實際寫入檔案的位元組；core 以它核對期望的版本（§4.14）。
 - 錯誤不會被當成「不存在」：只有作業系統回報不存在（`ENOENT`、`ERROR_FILE_NOT_FOUND` 等）才是 `Missing`（03 C4）。
 - `remove_temp` 只做一步，不經過 `prepare`、`execute`、`confirm`，也不使用 `StagedTemp`：
-  1. 依 §6.1 從 home 不跟隨連結走訪到 `parent`，持有它的 handle P，核對 P 的身分等於 `dir_id`；不符時回傳 `Stale(Parent)`。`parent` 為 `None` 時，P 就是 home 目錄本身，例如 `~/.gitconfig` 的暫存檔，核對 home 目錄的身分。
+  1. 依 §6.1 從 home 不跟隨連結走訪到 `parent`，持有它的 handle P，核對 P 的身分等於 `dir_id`；不符時回傳 `Stale(Parent)`。`parent` 為 `None` 時，P 就是 home 目錄本身，例如 `~/.gitconfig` 的暫存檔，核對 home 目錄的身分。走訪時 `parent` 或它的上層不存在（`ENOENT`、`ERROR_FILE_NOT_FOUND`、`ERROR_PATH_NOT_FOUND`），直接視為成功。這個位置已經沒有目錄，暫存檔也不會在這裡，例如回復已刪除本批建立的空目錄（§6.6），或使用者自己刪除了目錄。目錄若是被搬到別處，裡面的暫存檔會留下，但不會刪錯檔案。
   2. 再檢查一次 `name` 符合 `^\.[^/]+\.rosamta-tmp\.[0-9]+(\.[0-9]+)?$`，不符時回傳 `NotTempName`，不刪除。
   3. 不跟隨連結取得 `name` 的類型：Linux 與 macOS 用 `fstatat(P, name, AT_SYMLINK_NOFOLLOW)`；Windows 以 `DELETE` 權限、`FILE_FLAG_OPEN_REPARSE_POINT` 開啟，共用模式只有 `FILE_SHARE_READ`，不跟隨 reparse point。類型必須是一般檔案（`EntryKind::Regular`）；目錄、連結或其他類型回傳 `NotRegular`，不刪除。
   4. 刪除：Linux 與 macOS 用 `unlinkat(P, name, 0)`；Windows 經由第 3 步的 handle 設定 `FileDispositionInfo`。`unlinkat` 不跟隨連結，也不刪除目錄，所以第 3、4 步之間名稱被換成連結時，最多刪除這個連結本身，不會刪除它指向的檔案。
-  5. 第 3 或第 4 步回報不存在（`ENOENT`、`ERROR_FILE_NOT_FOUND`）時視為成功，同一個名稱可以重複清理。
+  5. 第 3 或第 4 步回報不存在（`ENOENT`、`ERROR_FILE_NOT_FOUND`）時也視為成功，同一個名稱可以重複清理。
 
   呼叫端遇到錯誤時略過這個檔案，以警告 `apply.cleanup` 回報（§4.13）。
 
@@ -1837,8 +1837,8 @@ pub enum RecoveryFailureKind {
 - `clean_stale` 與 `report_stale` 以 `Layout::state_dir`、`Layout::config_dir` 與 `Layout::txn_root` 找出位置，不需要來源目錄，所以初始化在決定來源目錄之前也能呼叫。
 - `clean_stale` 依 `txn/` 中每個殘留目錄的 journal 清理（§6.5），清理的步驟與 `finish` 相同，以警告 `apply.stale-batch` 說明該批次或管理、初始化的操作沒有正常結束。管理與初始化寫入來源目錄與設定目錄時也經由 `TempJournal` 登記，所以這些操作中止後，留在來源目錄中的暫存檔也依 journal 刪除，不會出現在使用者的 `git status` 中；清理不依賴 `Layout` 的來源目錄，只依 journal 中的 `parent` 與 `dir_id`。不以名稱掃描目錄，沒有登記的檔案一律不刪除。
 - journal 的最後一行不完整或 CRC32 不符時，視為程序中止時寫到一半，略過這一行；該暫存檔在登記寫完之前還沒建立。其他行的 CRC32 不符或無法解析時，這個 journal 不可信，不刪除它列出的任何檔案，保留整個目錄，回報警告 `recovery.journal-corrupt`。
-- `TempJournal::finish` 與 `clean_stale` 都以 `BoundFs::remove_temp` 刪除每個暫存檔（§4.10）：從 home 走訪到 `parent`，路徑中沒有連結、目錄的身分等於 `dir_id`、名稱符合上述格式、類型是一般檔案，才刪除；已不存在時視為成功。不使用 `FsOp::DeleteFile`：`DeleteFile` 要求 `StagedTemp`，也要求目標有預期的 SHA-256，清理時用它就要再向 `TempJournal` 登記新的暫存檔，形成循環。`remove_temp` 不經由 `StagedTemp`、不建立新的 journal，一步就結束。遇到目錄、連結或其他類型時不刪除，略過並回報 `apply.cleanup`。
-- 暫存檔都處理完後，才刪除批次目錄。有暫存檔沒有刪除時（不是「已不存在」），保留整個批次目錄與 journal，以 `apply.cleanup` 回報，留給下次 `clean_stale` 再清理；否則刪除 journal 後，這個暫存檔就沒有登記可以依據。全部處理完時，以 `list_tree` 取得 `txn/<op_id>/` 的清單，先核對清單的 `root` 與記下的批次目錄身分相同，再以 `FsOp::RemoveTree` 刪除，`expect` 是清單的 `root`，journal 與快照都在清單中（§4.10）。`finish` 記下的是 `open` 建立目錄時的身分，`clean_stale` 則在讀取 journal 之前先取得。身分不同時，表示讀取 journal 之後，批次目錄被換成另一個同名的目錄。這時清單和 `root` 都來自替代的目錄，`RemoveTree` 逐項核對也擋不下來，所以不刪除，保留目錄，以 `apply.cleanup` 回報。清單以外或身分已改變的項目不刪除，列在 `kept`，以警告 `apply.cleanup` 回報，目錄也因此保留。`prepare`、`execute`、`confirm` 連續呼叫，中間沒有同步點：批次目錄在私有權限的狀態目錄中（§5.1），`TempJournal` 也不持有 `SyncHook`，所以 `OpKind` 沒有對應的種類。
+- `TempJournal::finish` 與 `clean_stale` 都以 `BoundFs::remove_temp` 刪除每個暫存檔（§4.10）：從 home 走訪到 `parent`，路徑中沒有連結、目錄的身分等於 `dir_id`、名稱符合上述格式、類型是一般檔案，才刪除；暫存檔或它的父目錄已不存在時視為成功。不使用 `FsOp::DeleteFile`：`DeleteFile` 要求 `StagedTemp`，也要求目標有預期的 SHA-256，清理時用它就要再向 `TempJournal` 登記新的暫存檔，形成循環。`remove_temp` 不經由 `StagedTemp`、不建立新的 journal，一步就結束。遇到目錄、連結或其他類型時不刪除，略過並回報 `apply.cleanup`。
+- 暫存檔都處理完後，才刪除批次目錄。有暫存檔沒有刪除時（暫存檔或父目錄已不存在的不算），保留整個批次目錄與 journal，以 `apply.cleanup` 回報，留給下次 `clean_stale` 再清理；否則刪除 journal 後，這個暫存檔就沒有登記可以依據。全部處理完時，以 `list_tree` 取得 `txn/<op_id>/` 的清單，先核對清單的 `root` 與記下的批次目錄身分相同，再以 `FsOp::RemoveTree` 刪除，`expect` 是清單的 `root`，journal 與快照都在清單中（§4.10）。`finish` 記下的是 `open` 建立目錄時的身分，`clean_stale` 則在讀取 journal 之前先取得。身分不同時，表示讀取 journal 之後，批次目錄被換成另一個同名的目錄。這時清單和 `root` 都來自替代的目錄，`RemoveTree` 逐項核對也擋不下來，所以不刪除，保留目錄，以 `apply.cleanup` 回報。清單以外或身分已改變的項目不刪除，列在 `kept`，以警告 `apply.cleanup` 回報，目錄也因此保留。`prepare`、`execute`、`confirm` 連續呼叫，中間沒有同步點：批次目錄在私有權限的狀態目錄中（§5.1），`TempJournal` 也不持有 `SyncHook`，所以 `OpKind` 沒有對應的種類。
 - 已知的邊界：`stage` 先寫入 journal 並 `fsync`，之後才建立暫存檔（先記意圖），所以登記時暫存檔還不存在，無法記下它的 `FileId`。改成建立後再補寫 `FileId` 也沒有幫助：建立後到補寫前中止，同樣有一段無法確認的空窗。程序恰好在登記後、建立前中止，而其他程式在同一個 `dir_id` 的目錄中建立了同名的 `.rosamta-tmp.<程序編號>.<序號>` 一般檔案時，下次 `clean_stale` 會刪除它。`.rosamta-tmp.` 是 rosamta 保留的命名空間（§5.2），`remove_temp` 也同時限制目錄的身分、嚴格的名稱格式，以及只刪除一般檔案、不刪除目錄與連結，所以這列為已知並接受的取捨。
 
 **錯誤**：`begin`、`temp_name`、`capture` 回傳 `FsError`，觀測失效為 `FsErrorKind::Stale`，由 `Executor` 加上項目轉成 `ExecError`（§4.14）。`ExecError` 定義在 `exec`，而 `exec` 依賴 `recovery`，`recovery` 因此不使用它。`RecoveryFailureKind` 的每個值有固定的字串：`recovery.changed`（回復前的核對不符）、`recovery.snapshot-mismatch`、`recovery.occupied`（位置已被占用，A22）、`recovery.dir-not-empty`、`recovery.failed`（附作業系統的錯誤）。警告：`apply.cleanup`、`apply.stale-batch`、`lock.apply-in-progress`、`recovery.journal-corrupt`。
@@ -2740,7 +2740,7 @@ Windows 的目錄 handle 擋下了改名（ASM-08），步驟 4 是多一層保�
 **殘留檔案的清理**（§5.1 的暫存檔與 `txn/`）：
 
 - 每個暫存檔，包括 §6.3 交換或移開後指向舊檔的名稱，在建立前先由 `TempJournal::stage` 登記到 `txn/<op_id>/journal` 並 `fsync`（§4.13）。每行含父目錄的相對路徑與身分 `dir_id`、暫存檔名稱與 CRC32。套用以批次編號為 `op_id`；管理與初始化以子指令名稱，它們寫入來源目錄與設定目錄的暫存檔也登記在這裡。
-- 操作成功或回復結束後，依 journal 刪除仍存在的暫存檔，再刪除整個 `txn/<op_id>/`。暫存檔的刪除使用 `BoundFs::remove_temp`（§4.10），不經由 `StagedTemp`，也不建立新的 journal，所以清理不會再產生需要清理的暫存檔。它經過 §6.1 的走訪，父目錄的身分須等於 `dir_id`，名稱須符合 §4.13 的格式，不跟隨連結，只刪除一般檔案；已不存在時視為成功。批次目錄連同其中的 journal 與快照，先以 `list_tree` 取得清單，核對清單的 `root` 仍是讀取 journal 時的批次目錄，再以 `FsOp::RemoveTree` 刪除；身分不同時保留目錄；清單以外或身分已改變的項目不刪除，以 `apply.cleanup` 回報（§4.13）。§6.3 中移不回原位而保留下來的外部檔案不刪除，回報它的位置。
+- 操作成功或回復結束後，依 journal 刪除仍存在的暫存檔，再刪除整個 `txn/<op_id>/`。暫存檔的刪除使用 `BoundFs::remove_temp`（§4.10），不經由 `StagedTemp`，也不建立新的 journal，所以清理不會再產生需要清理的暫存檔。它經過 §6.1 的走訪，父目錄的身分須等於 `dir_id`，名稱須符合 §4.13 的格式，不跟隨連結，只刪除一般檔案；暫存檔或它的父目錄已不存在時視為成功，所以回復刪除本批建立的目錄後，清理不會卡住。批次目錄連同其中的 journal 與快照，先以 `list_tree` 取得清單，核對清單的 `root` 仍是讀取 journal 時的批次目錄，再以 `FsOp::RemoveTree` 刪除；身分不同時保留目錄；清單以外或身分已改變的項目不刪除，以 `apply.cleanup` 回報（§4.13）。§6.3 中移不回原位而保留下來的外部檔案不刪除，回報它的位置。
 - 程序中止後，下一個取得鎖定（§6.7）的指令在規劃之前，依 journal 以 `remove_temp` 清理每一個殘留的目錄，包括管理與初始化留在來源目錄中的暫存檔，再同樣以 `RemoveTree` 刪除該目錄。最後一行寫到一半時略過；其他行損毀時不刪除任何檔案，回報 `recovery.journal-corrupt`（§4.13）。journal 先登記、後建檔，所以登記時無法記下暫存檔的 `FileId`：程序在登記後、建檔前中止，而其他程式恰好在同一個目錄建立同名的一般檔案時，這個檔案會被刪除。這是 §4.13 列出的已知取捨。並在標準錯誤說明該批次或操作沒有正常結束。中止的批次可能已改動部分輸出，但每個輸出都是完整的舊版或新版（REL-001），狀態檔也是（REL-002）。已寫入、狀態卻未提交的輸出，下次規劃時內容符合期望，依 §5.11 只更新紀錄或直接納管；已刪除而未提交的，依「舊檔不存在」只移除紀錄。所以不需要另外的復原步驟。
 - 初始化取得遠端來源時使用的暫存目錄（§6.3）不在自動清理的範圍：它可能是 §4.16 回報 `init.stale` 或 `init.rollback-kept` 時刻意保留的目錄。下次初始化發現它時回報 `init.staging-exists`，由使用者確認後刪除。
 - 預覽與查詢不取得鎖定，也不寫入，所以不清理；發現殘留的批次目錄時，只在標準錯誤提示。
