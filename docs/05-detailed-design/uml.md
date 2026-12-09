@@ -496,6 +496,7 @@ classDiagram
         +list_dir(at) Result~DirEntry[]~
         +location_key(at) Result~LocationKey~
         +case_sensitive(dir) Result~bool~
+        +home_id() Result~FileId~
         +list_tree(at) Result~TreeListing~
         +prepare_read(at, max_bytes) Result~Prepared~'a~~
         +read_file(at, max_bytes) Result~bytes, Observation~
