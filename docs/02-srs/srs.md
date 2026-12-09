@@ -532,7 +532,7 @@ manifest 取代了 chezmoi 編在檔名上的前綴。chezmoi 以指令或改檔
 | FR-MAN-006 | rosamta 不得依來源目錄中的檔名決定輸出的任何屬性 | essential | B-12；chezmoi §3.3、§7.2 第 1 點 | 以 `private_dot_config`、`literal_x` 為檔名的範本，產生的輸出只依 manifest 決定目標路徑、權限與擁有程度，檔名不影響結果 |
 | FR-MAN-007 | rosamta 應允許輸出分別宣告 Linux、Windows、macOS 的目標路徑，輸出的來源只宣告一次 | essential | chezmoi FR-5、US-2、§5.1 缺什麼第 1 點 | 一個輸出宣告三個平台的目標路徑；分別在三個平台套用，輸出都寫到該平台的目標路徑，來源目錄中只有一個範本 |
 | FR-MAN-008 | 已啟用的輸出沒有目前平台的目標路徑時，預檢應失敗，並指出該輸出 | essential | chezmoi §5.1 缺什麼第 1 點 | 只宣告 Windows 目標路徑的輸出，在 Linux 上啟用後預覽；預檢失敗，訊息指出該輸出，沒有寫入任何輸出 |
-| FR-MAN-009 | 目標路徑應能以 `~` 表示目前使用者的 home 目錄，並能引用環境變數。在 Windows 上，解析後的目標路徑是網路路徑（UNC 路徑）時，預檢應失敗，並指出該輸出（3.5 節） | essential | Dotter §2「共用設定與本機設定」 | 以 `~` 開頭的目標路徑寫到 home 目錄下；在 Windows 上，引用 `APPDATA` 環境變數的目標路徑，寫到該變數的值所指的目錄下；把 `APPDATA` 改為網路路徑（例如 `\\server\share\u\AppData\Roaming`）後預覽，預檢失敗，訊息指出該輸出，沒有寫入任何輸出 |
+| FR-MAN-009 | 目標路徑應能以 `~` 表示目前使用者的 home 目錄，並能引用環境變數。在 Windows 上，解析後的目標路徑是網路路徑（UNC 路徑）時，預檢應失敗，並指出該輸出（3.5 節） | essential | Dotter §2「共用設定與本機設定」 | 以 `~` 開頭的目標路徑寫到 home 目錄下；在 Windows 上，引用 `APPDATA` 環境變數的目標路徑，寫到該變數的值所指的目錄下；把 `APPDATA` 改為網路路徑（例如 `\\server\share\u\AppData\Roaming`）後預覽，預檢失敗，訊息指出該輸出，並說明原因是目標路徑為網路路徑，沒有寫入任何輸出 |
 | FR-MAN-010 | 解析後的目標路徑不在 home 目錄內時，預檢應失敗 | essential | B-9 | 目標路徑分別為 home 目錄以外的絕對路徑，以及以 `~/..` 跳出 home 目錄的路徑；兩種情況預檢都失敗，沒有寫入任何輸出 |
 | FR-MAN-011 | rosamta 應允許使用者在 manifest 中覆寫內建輸出的個別屬性；沒有覆寫的屬性應維持內建的宣告。覆寫範本的情況見 FR-TPL-003 | essential | B-14；chezmoi FR-13、US-4 | 在 manifest 中只改 `theme` 一個內建輸出的 Linux 目標路徑；套用後，輸出寫到新的路徑，內容、權限與擁有程度都和內建宣告相同 |
 | FR-MAN-012 | rosamta 應允許每個輸出宣告擁有程度；沒有宣告時為完整管理 | essential | chezmoi FR-8、§7.1 第 7 點；B-12 | 沒有宣告擁有程度的輸出，套用後目標路徑的內容與範本產生的內容完全相同 |
