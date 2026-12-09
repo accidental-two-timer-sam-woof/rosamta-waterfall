@@ -1,4 +1,5 @@
-//! The journal file format and temporary file cleanup (SDS §4.13).
+//! The journal file format, temporary file cleanup, and stale batch
+//! cleanup (SDS §4.13).
 //!
 //! Each line is an 8-digit hexadecimal CRC32, a space, and a JSON object
 //! with `parent`, `dir_id`, and `name`. `parent` is `null` when the
@@ -7,11 +8,15 @@
 //! passed to `BoundFs::remove_temp` as `None`.
 
 use crate::diag::Diagnostics;
+use crate::host::HostContext;
 use crate::path::HomePath;
-use crate::ports::{BoundFs, FsError, StagedTemp};
+use crate::ports::{BoundFs, FsError, FsLockProbe, FsObserve, Observation, StagedTemp};
 
 pub(super) struct Journal<'a> {
     bound: &'a BoundFs<'a>,
+    /// The batch directory as `open` created it; `finish` checks the
+    /// `list_tree` root against it (§4.13).
+    dir: Observation,
     file: HomePath,
     staged: Vec<HomePath>,
 }
@@ -31,6 +36,21 @@ pub(super) fn stage(journal: &mut Journal<'_>, target: &HomePath) -> Result<Stag
 }
 
 pub(super) fn finish(journal: Journal<'_>, diags: &mut Diagnostics) {
-    let _ = (journal.staged, diags);
+    let _ = (journal.dir, journal.staged, diags);
     todo!("§4.13 TempJournal::finish")
+}
+
+pub(super) fn clean_stale(bound: &BoundFs<'_>, host: &HostContext, diags: &mut Diagnostics) {
+    let _ = (bound, host, diags);
+    todo!("§4.13 TempJournal::clean_stale")
+}
+
+pub(super) fn report_stale(
+    fs: &dyn FsObserve,
+    probe: &dyn FsLockProbe,
+    host: &HostContext,
+    diags: &mut Diagnostics,
+) {
+    let _ = (fs, probe, host, diags);
+    todo!("§4.13 TempJournal::report_stale")
 }

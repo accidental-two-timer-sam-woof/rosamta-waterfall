@@ -136,8 +136,8 @@ impl<'a> BoundFs<'a> {
         self.fs.raw_temp_name(&self.proof, at)
     }
 
-    /// Only `TempJournal` and `RecoveryManager` call this (§11.3). `parent`
-    /// is `None` for a temporary file directly in home.
+    /// Only `TempJournal` calls this (§11.3). `parent` is `None` for a
+    /// temporary file directly in home.
     pub fn remove_temp(
         &self,
         parent: Option<&HomePath>,

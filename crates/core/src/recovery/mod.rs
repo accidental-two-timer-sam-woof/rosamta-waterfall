@@ -1,5 +1,5 @@
-//! Rollback snapshots, rollback, and stale batch cleanup (SDS §4.13, §6.5,
-//! §6.6).
+//! This batch's rollback snapshots and rollback (SDS §4.13, §6.5, §6.6).
+//! Stale batch cleanup lives in `journal`.
 
 mod manager;
 #[cfg(any(test, feature = "test-support"))]
@@ -8,10 +8,9 @@ mod testing;
 use std::time::SystemTime;
 
 use crate::diag::Diagnostics;
-use crate::host::HostContext;
 use crate::layout::{BatchId, Layout};
 use crate::path::HomePath;
-use crate::ports::{BoundFs, FsError, FsLockProbe, FsObserve, Observation, StagedTemp, SyncHook};
+use crate::ports::{BoundFs, FsError, Observation, StagedTemp, SyncHook};
 use crate::state::LoadedState;
 
 /// Keeps snapshots and every completed operation of one batch, and undoes
@@ -73,27 +72,12 @@ impl<'a> RecoveryManager<'a> {
         manager::rollback(self.inner, diags)
     }
 
-    /// The batch succeeded: cleans temporary files from the journal and
-    /// removes `txn/<batch>/`.
+    /// The batch succeeded: [`TempJournal::finish`] cleans temporary files
+    /// from the journal and removes `txn/<batch>/`.
+    ///
+    /// [`TempJournal::finish`]: crate::journal::TempJournal::finish
     pub fn finish(self, diags: &mut Diagnostics) {
         manager::finish(self.inner, diags);
-    }
-
-    /// After taking the lock and before planning, cleans stale batch
-    /// directories (§6.5). Called by the executable.
-    pub fn clean_stale(bound: &BoundFs<'_>, host: &HostContext, diags: &mut Diagnostics) {
-        manager::clean_stale(bound, host, diags);
-    }
-
-    /// For commands that do not take the lock: only reports stale batch
-    /// directories.
-    pub fn report_stale(
-        fs: &dyn FsObserve,
-        probe: &dyn FsLockProbe,
-        host: &HostContext,
-        diags: &mut Diagnostics,
-    ) {
-        manager::report_stale(fs, probe, host, diags);
     }
 }
 

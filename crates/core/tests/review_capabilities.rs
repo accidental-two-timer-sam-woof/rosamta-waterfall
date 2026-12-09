@@ -16,7 +16,7 @@ use rosamta_testkit::{FaultFs, RecordingFs};
 
 // Test doubles for services that do not exist yet. Each one holds only the
 // capability the SDS gives the real service. Replace them with the real
-// `QueryService`, `ApplyService::preview`, and `RecoveryManager::report_stale`
+// `QueryService`, `ApplyService::preview`, and `TempJournal::report_stale`
 // once those are implemented.
 
 /// Stands in for `QueryService` (C7), which receives only `&dyn FsObserve`.
@@ -59,7 +59,7 @@ enum StaleReport {
     StaleBatchFound,
 }
 
-/// Stands in for `RecoveryManager::report_stale` (C6), which receives only
+/// Stands in for `TempJournal::report_stale` (C6), which receives only
 /// `&dyn FsObserve` and `&dyn FsLockProbe`.
 fn report_stale(
     fs_obs: &dyn FsObserve,

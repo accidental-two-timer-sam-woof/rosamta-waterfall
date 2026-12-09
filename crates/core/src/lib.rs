@@ -16,8 +16,8 @@
 //! let _ = obs.ensure_private_dir(&dir);
 //! ```
 //!
-//! `report_stale` holds only `&dyn FsLockProbe`, which cannot take the
-//! exclusive lock:
+//! `TempJournal::report_stale` holds only `&dyn FsLockProbe`, which cannot
+//! take the exclusive lock:
 //!
 //! ```compile_fail,E0599
 //! use rosamta_core::path::HomePath;

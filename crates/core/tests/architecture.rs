@@ -164,7 +164,7 @@ const INIT_FROM_APPLY: &[&str] = &[
 /// forwards them through `BoundFs` and `WriteLock`.
 const RESTRICTED_METHODS: &[(&str, &[&str])] = &[
     ("raw_temp_name", &["ports", "journal"]),
-    ("remove_temp", &["ports", "journal", "recovery"]),
+    ("remove_temp", &["ports", "journal"]),
     ("lock_exclusive", &["ports"]),
 ];
 
