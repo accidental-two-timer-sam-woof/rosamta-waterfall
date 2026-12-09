@@ -1537,10 +1537,13 @@ impl FsMutate for MemFs {
         let parent_stale = || stale(StaleWhat::Parent { depth }, parent.unwrap_or(&at));
         let dir = match parent {
             None => HOME,
-            Some(parent) => tree.walk_dir(parent).map_err(|e| match e.kind {
-                FsErrorKind::NotFound => parent_stale(),
-                _ => e,
-            })?,
+            // A missing parent or ancestor means the temporary file is gone
+            // too (§4.10), for example after rollback removed a directory.
+            Some(parent) => match tree.walk_dir(parent) {
+                Ok(dir) => dir,
+                Err(e) if e.kind == FsErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(e),
+            },
         };
         if file_id(dir).persistent() != *dir_id {
             return Err(parent_stale());

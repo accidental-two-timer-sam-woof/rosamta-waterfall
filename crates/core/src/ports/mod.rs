@@ -179,8 +179,10 @@ pub trait FsMutate: FsObserve + FsIdentity {
 
     /// Checks `parent` against `dir_id`, checks that `name` is a temporary
     /// name and a regular file (without following links), and deletes it.
-    /// A name that no longer exists counts as success. Only `TempJournal`
-    /// and `RecoveryManager::clean_stale` call it (§11.3).
+    /// A name, its parent, or an ancestor that no longer exists counts as
+    /// success: rollback may already have removed a directory this batch
+    /// created (§4.10). Only `TempJournal` and
+    /// `RecoveryManager::clean_stale` call it (§11.3).
     ///
     /// `parent` is `None` when the temporary file sits directly in home,
     /// such as the one staged for `~/.gitconfig`; `dir_id` is then the

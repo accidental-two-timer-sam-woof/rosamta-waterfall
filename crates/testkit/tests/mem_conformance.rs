@@ -49,6 +49,11 @@ fn mem_fs_remove_temp_in_the_home_root() {
 }
 
 #[test]
+fn mem_fs_remove_temp_treats_a_missing_parent_as_done() {
+    conformance::remove_temp_treats_a_missing_parent_as_done(MemFs::new);
+}
+
+#[test]
 fn mem_fs_read_checks_the_prepare_observation() {
     conformance::read_checks_the_prepare_observation(MemFs::new);
 }
