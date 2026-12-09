@@ -436,7 +436,7 @@ pub struct OutputDefinition {
 pub enum SourceSpec { Template(TemplateRef), Verbatim(SourceRelPath) }
 pub enum TemplateRef { Builtin(BuiltinTemplate), User(SourceRelPath) }
 pub enum Ownership { Full, CreateOnly }      // FR-MAN-012、FR-MAN-013
-pub struct Permissions(u16);                 // 0..=0o777（§5.4）；定義在 name（§3.2）
+pub struct Permissions(u16);                 // 0o400..=0o777，須含擁有者的讀取位元（§5.4、FR-MAN-015）；定義在 name（§3.2）
 
 pub struct PlatformTargets { linux: Option<Located<RawPath>>,
                              macos: Option<Located<RawPath>>,
@@ -671,7 +671,7 @@ pub mod schema {
 | `config.syntax` | TOML 語法錯誤 |
 | `config.duplicate` | 重複的輸出、表格或鍵，列出每一處。重複輸出名稱另依上述掃描補足所有宣告位置（FR-MAN-004） |
 | `config.unknown-key` | 不認得的鍵，列出該位置可用的鍵（FR-MAN-029） |
-| `config.invalid-value` | 型別錯誤、名稱格式不符、`permissions` 超出範圍、`target` 語法錯誤等 |
+| `config.invalid-value` | 型別錯誤、名稱格式不符、`permissions` 超出範圍或不含擁有者的讀取位元（FR-MAN-015）、`target` 語法錯誤等 |
 | `config.missing-key` | 缺少必要的鍵，例如 `[outputs.*]` 沒有 `target`，欄位宣告沒有 `type` |
 | `config.source-choice` | `template` 與 `copy` 都有或都沒有 |
 | `config.unknown-builtin` | `[builtin.*]` 的名稱不是內建輸出，列出相近的名稱（§5.4） |
@@ -1061,7 +1061,7 @@ pub struct OperationResult {
 **update**（FR-MAN-024）：
 
 1. 使用者輸出修改 `[outputs.<名稱>]`；未移除的內建輸出修改或新增 `[builtin.<名稱>]`，只寫入這次指定的屬性。已移除的內建輸出、不存在的輸出都失敗，後者列出相近的名稱。
-2. 新的值依 §5.4 檢查：`permissions` 的範圍、`target` 與來源路徑的語法。
+2. 新的值依 §5.4 檢查：`permissions` 的範圍與擁有者的讀取位元（FR-MAN-015）、`target` 與來源路徑的語法。
 3. 設定 `source` 時，寫入 `template` 或 `copy`，並移除同一表格中的另一個。
 4. 設定所有平台的 `target` 時寫成字串；設定單一平台時寫成 `target.<平台>`。原本是字串形式而只改一個平台時，改寫成表格形式，其他兩個平台沿用原字串，三個平台的結果才與修改前一致（只有指定的平台改變）。
 5. `Reset`：使用者輸出移除該鍵，回到 §5.4 的預設值；內建輸出移除覆寫中的該鍵，回到內建宣告。`[builtin.*]` 因此變空時，移除整個表格。使用者輸出不能 `Reset` 必要的 `target` 與來源。
@@ -2242,11 +2242,13 @@ manifest 有兩種表格，檔案的頂層不能有其他鍵：
 | `copy` | 字串 | — | 原樣複製的來源檔路徑，規則同 `template` | FR-TPL-006 |
 | `target` | 字串或表格 | — | 字串表示三個平台相同；表格的鍵為 `linux`、`macos`、`windows`，只寫需要的平台 | FR-MAN-007–010 |
 | `ownership` | 字串 | `"full"` | `"full"`（完整管理）或 `"create-only"`（只在不存在時建立） | FR-MAN-012、FR-MAN-013 |
-| `permissions` | 字串 | 不宣告 | 八進位的權限位元，`"000"`–`"777"`，可加前導 `0`，例如 `"0600"`。不接受 setuid 等特殊位元。Windows 上不套用 | FR-MAN-015、FR-MAN-016 |
+| `permissions` | 字串 | 不宣告 | 八進位的權限位元，`"400"`–`"777"`，也就是必須含擁有者的讀取位元 `0400`。可加前導 `0`，例如 `"0600"`；唯讀的 `"0400"` 可以，`"0200"` 不行。不接受 setuid 等特殊位元。三個平台都檢查，但 Windows 上不套用 | FR-MAN-015、FR-MAN-016 |
 | `takeover` | 布林 | `false` | 是否接管目標路徑上未受管理的檔案 | FR-MAN-018–020 |
 | `removed` | 布林 | `false` | 只用於 `[builtin.*]`，見 §5.13 | FR-MAN-025 |
 
 `[outputs.*]` 必須有 `target`，以及 `template`、`copy` 兩者之一。延後的 FR-MAN-014、FR-MAN-017 沒有對應的屬性，寫了會被當成不認得的鍵。`permissions` 以字串表示，因為 TOML 的整數不允許前導零，使用者寫 `0600` 會是語法錯誤，寫 `0o600` 又不是一般的寫法。
+
+`permissions` 不含擁有者的讀取位元時，`ConfigLoader` 回報 `config.invalid-value`，位置是該輸出的 `permissions` 那一行，`subjects` 列出該輸出。manifest 因此不完整，預檢失敗，不寫入任何輸出（§4.15，FR-MAN-015）。擁有者要能讀取，rosamta 之後才能讀取輸出檔、比較內容，判斷是否有 drift（§5.11）。同一份 manifest 在三個平台共用，所以 Windows 上也檢查。
 
 `target` 的寫法（展開、正規化與 home 邊界的檢查見 §6）：
 
@@ -3686,7 +3688,7 @@ DC-002 的驗收（記錄初始化並套用時建立與修改的所有檔案）�
 | FR-MAN-011 | `[builtin.*]` 以屬性為單位覆寫，由 `ConfigLoader` 合併 | §4.3、§5.4 |
 | FR-MAN-012、FR-MAN-013 | `ownership`；`create-only` 的判定 | §5.4、§5.11 |
 | FR-MAN-014 | 延後 | §1.2 |
-| FR-MAN-015、FR-MAN-016 | `permissions`；暫存檔的最終權限與 Windows 的 DACL；只在宣告時記錄 `mode` | §5.4、§5.10、§6.4 |
+| FR-MAN-015、FR-MAN-016 | `permissions`，須含擁有者的讀取位元；暫存檔的最終權限與 Windows 的 DACL；只在宣告時記錄 `mode` | §5.4、§5.10、§6.4 |
 | FR-MAN-017 | 延後 | §1.2 |
 | FR-MAN-018–020 | `takeover`；`Planner` 判定接管或保留，`Executor` 製作接管備份 | §4.12、§4.14、§5.4、§5.11、§5.12 |
 | FR-MAN-021 | 未受管理的檔案符合期望時直接納管 | §4.12、§5.11 |
