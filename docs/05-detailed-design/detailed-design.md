@@ -436,7 +436,7 @@ pub struct OutputDefinition {
 pub enum SourceSpec { Template(TemplateRef), Verbatim(SourceRelPath) }
 pub enum TemplateRef { Builtin(BuiltinTemplate), User(SourceRelPath) }
 pub enum Ownership { Full, CreateOnly }      // FR-MAN-012、FR-MAN-013
-pub struct Permissions(u16);                 // 0o400..=0o777，須含擁有者的讀取位元（§5.4、FR-MAN-015）；定義在 name（§3.2）
+pub struct Permissions(u16);                 // 0..=0o777（§5.4）；宣告時另須含 0o400，由 ConfigLoader 檢查；定義在 name（§3.2）
 
 pub struct PlatformTargets { linux: Option<Located<RawPath>>,
                              macos: Option<Located<RawPath>>,
@@ -2237,7 +2237,7 @@ manifest 有兩種表格，檔案的頂層不能有其他鍵：
 
 `[outputs.*]` 必須有 `target`，以及 `template`、`copy` 兩者之一。延後的 FR-MAN-014、FR-MAN-017 沒有對應的屬性，寫了會被當成不認得的鍵。`permissions` 以字串表示，因為 TOML 的整數不允許前導零，使用者寫 `0600` 會是語法錯誤，寫 `0o600` 又不是一般的寫法。
 
-`permissions` 不含擁有者的讀取位元時，`ConfigLoader` 回報 `config.invalid-value`，位置是該輸出的 `permissions` 那一行，`subjects` 列出該輸出。manifest 因此不完整，預檢失敗，不寫入任何輸出（§4.15，FR-MAN-015）。擁有者要能讀取，rosamta 之後才能讀取輸出檔、比較內容，判斷是否有 drift（§5.11）。同一份 manifest 在三個平台共用，所以 Windows 上也檢查。
+`permissions` 不含擁有者的讀取位元時，`ConfigLoader` 回報 `config.invalid-value`，位置是該輸出的 `permissions` 那一行，`subjects` 列出該輸出。manifest 因此不完整，預檢失敗，不寫入任何輸出（§4.15，FR-MAN-015）。擁有者要能讀取，rosamta 之後才能讀取輸出檔、比較內容，判斷是否有 drift（§5.11）。同一份 manifest 在三個平台共用，所以 Windows 上也檢查。這條規則只檢查宣告的值，`Permissions` 型別本身仍是 `0`–`0o777`：狀態檔的 `mode`（§5.10）也用這個型別，接受 drift 時記錄的目前權限不一定含 `0400`。
 
 `target` 的寫法（展開、正規化與 home 邊界的檢查見 §6）：
 
