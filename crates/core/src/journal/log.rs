@@ -10,7 +10,9 @@
 use crate::diag::Diagnostics;
 use crate::host::HostContext;
 use crate::path::HomePath;
-use crate::ports::{BoundFs, FsError, FsLockProbe, FsObserve, Observation, StagedTemp};
+use crate::ports::{
+    BoundFs, FsError, FsLockProbe, FsObserve, Observation, PersistentId, StagedTemp,
+};
 
 pub(super) struct Journal<'a> {
     bound: &'a BoundFs<'a>,
@@ -18,7 +20,18 @@ pub(super) struct Journal<'a> {
     /// `list_tree` root against it (§4.13).
     dir: Observation,
     file: HomePath,
-    staged: Vec<HomePath>,
+    staged: Vec<Entry>,
+}
+
+/// One journal line as `stage` wrote it. `finish` passes these to
+/// `BoundFs::remove_temp` as they are, so the directory is checked against
+/// the identity taken when the name was registered, without reading the
+/// journal again.
+#[allow(dead_code, reason = "TempJournal::stage and finish will use it")]
+struct Entry {
+    parent: Option<HomePath>,
+    dir_id: PersistentId,
+    name: String,
 }
 
 pub(super) fn open<'a>(
