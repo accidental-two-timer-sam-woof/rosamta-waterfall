@@ -482,6 +482,16 @@ pub fn remove_temp_treats_a_missing_parent_as_done<F: Fixture>(make: impl Fn() -
         .remove_temp(Some(&dir), &dir_id, &name)
         .unwrap_or_else(|e| panic!("remove_temp with a missing ancestor: {e}"));
 
+    fx.put_file("a", b"x");
+    let err = bound
+        .remove_temp(Some(&dir), &dir_id, &name)
+        .expect_err("an ancestor that is a file is not missing");
+    assert!(
+        matches!(err.kind, FsErrorKind::NotRegular(EntryKind::Regular)),
+        "{err:?}"
+    );
+    fx.put_rename("a", "a3");
+
     fx.put_dir("a/d");
     let err = bound
         .remove_temp(Some(&dir), &dir_id, &name)
