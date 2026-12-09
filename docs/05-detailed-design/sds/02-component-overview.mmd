@@ -81,6 +81,8 @@ classDiagram
         +open(bound: BoundFs, state_dir, op_id)$ Result~Self~
         +stage(target) Result~StagedTemp~
         +finish(diags)
+        +clean_stale(bound: BoundFs, host, diags)$
+        +report_stale(fs_obs, fs_probe, host, diags)$
     }
     class RecoveryManager {
         +begin(bound: BoundFs, layout, sync, started_at, state)$ Result~Self~
@@ -89,8 +91,6 @@ classDiagram
         +record(done: Done)
         +rollback(diags) RecoveryReport
         +finish(diags)
-        +clean_stale(bound: BoundFs, host, diags)$
-        +report_stale(fs_obs, fs_probe, host, diags)$
     }
     class StateStore {
         +load() StateLoadResult
@@ -180,4 +180,4 @@ classDiagram
     Executor ..> BoundFs
     RecoveryManager ..> TempJournal : 委派發行 StagedTemp
     RecoveryManager ..> BoundFs
-    RecoveryManager ..> FsLockProbe : report_stale
+    TempJournal ..> FsLockProbe : report_stale

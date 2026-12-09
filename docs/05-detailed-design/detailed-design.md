@@ -201,8 +201,8 @@ core 的 module 分成四層。依賴只能指向較低的層，或下表「可�
 | 1 | `state` | `StateStore`、`StateFile`、`ManagedOutputRecord`、`ComparisonMetadata`、`StateLoadResult` | 狀態檔的格式、載入與原子提交（§5.10） | 第 0 層 |
 | 2 流程 | `plan` | `Planner`、`ApplyPlan`、`PlanItem` | 計畫與比較基準的判定（§5.11） | 第 0 層、`config`、`resolve`、`template`、`state` |
 | 2 | `preflight` | `PreflightChecker`、`AnalysisContext` | 整批預檢 | 第 0 層、`config`、`resolve`、`template`、`state`、`plan` |
-| 2 | `journal` | `TempJournal` | 暫存檔的登記與清理，`StagedTemp` 唯一的發行者（§4.13、§6.5） | 第 0 層 |
-| 2 | `recovery` | `RecoveryManager`、`RecoveryReport` | 回復快照的保存與還原 | 第 0 層、`state`、`journal` |
+| 2 | `journal` | `TempJournal` | 暫存檔的登記與清理，包括程序中止後殘留的批次目錄；`StagedTemp` 唯一的發行者（§4.13、§6.5） | 第 0 層 |
+| 2 | `recovery` | `RecoveryManager`、`RecoveryReport` | 本批回復快照的保存與還原 | 第 0 層、`state`、`journal` |
 | 2 | `exec` | `Executor`、`ApplyReport`、`ItemResult` | 執行計畫、製作接管備份（§5.12） | 第 0 層、`state`、`plan`、`recovery` |
 | 3 子指令 | `apply` | `ApplyService`、`ApplyUseCase`、`ApplyRequest` | 預覽、摘要與套用的流程 | 第 0 層、`config`、`resolve`、`template`、`state`、第 2 層 |
 | 3 | `manage` | `ManifestService`、`AddRequest`、`OutputPropertyPatch`、`OperationResult` | 納入、修改屬性、停止管理（§5.13） | 第 0 層、`config`、`docedit`、`state`、`journal` |
@@ -266,7 +266,7 @@ core 的 module 分成四層。依賴只能指向較低的層，或下表「可�
 | C4 `Planner.targets` 與 `Planner.plan` | `TargetSet` 只含路徑資訊；`PlanInput` 提供已核對的規劃輸入 | 目標碰撞須在渲染前檢查（§4.6） |
 | C4 `FileSystem` | 拆成 `FsObserve`、`FsLockProbe`、`FsLockAcquire`、`FsMutate` 四個 trait | 唯讀的服務只拿到 `FsObserve`，編譯期就呼叫不到寫入與鎖定的方法（§4.10） |
 | C4 的 `FileSystem.prepare`、`Prepared.execute`、`Executed.confirm` | `FsMutate::prepare` 接收 `BindProof` 及具體的 `FsOp`；`confirm` 回傳 `OpOutcome` | 同步點落在各次呼叫之間，備份與快照也沿用同一操作契約（§4.10、§8.2） |
-| C4 `RecoveryManager` | `begin` 接收狀態基準，`capture` 接收觀測，`finish` 結束成功批次；另有 `record`、`temp_name`、`clean_stale`；暫存檔的登記抽成 `TempJournal` | 快照要依觀測核對（A16）；回復要知道本批做過的每個操作 |
+| C4 `RecoveryManager` | `begin` 接收狀態基準，`capture` 接收觀測，`finish` 結束成功批次；另有 `record`、`temp_name`；暫存檔的登記與殘留的清理抽成 `TempJournal` | 快照要依觀測核對（A16）；回復要知道本批做過的每個操作 |
 | C4 `StateStore.commit(base, newState)` | `commit(bound, base, new, temp)` | 被取代的必須是載入的版本（A23） |
 | C4 `ApplyService` 的 `preview`、`apply` 與 `Executor.execute` | 只有 `apply` 要求 `&WriteLock`；`execute` 要求 `ApprovedPlan` | 預覽唯讀；只執行通過檢查的計畫 |
 | C4 `GitClient.clone_into(url, heldDir)` | `clone_into(url, dest)`，`dest` 由持有的目錄衍生 | 暫存目錄由 `FsMutate` 建立，才能核對身分（§6.3） |
@@ -1327,7 +1327,7 @@ pub trait LockGuard {}
 | trait | 使用者 | 理由 |
 | --- | --- | --- |
 | `FsObserve` | `ConfigLoader`、`SourceLoader`、`Planner`、`QueryService`、`StateStore::load` | 只讀取。拿不到寫入與鎖定的方法，預覽與查詢的唯讀要求由編譯器檢查（FR-PLN-004、FR-QRY-006） |
-| `FsLockProbe` | `RecoveryManager::report_stale` | 不寫入的指令要分辨殘留的批次與正在執行的批次，又不能建立鎖定檔（§4.13、§6.7） |
+| `FsLockProbe` | `TempJournal::report_stale` | 不寫入的指令要分辨殘留的批次與正在執行的批次，又不能建立鎖定檔（§4.13、§6.7） |
 | `FsLockAcquire` | `WriteLock::acquire` | 鎖定檔在狀態目錄中，取得鎖定前必須先建立狀態目錄；這是唯一不要求鎖定就能建立目錄的方法 |
 | `FsMutate` | `ApplyService`、`Executor`、`RecoveryManager`、`StateStore::commit`、`ManifestService`、`InitializationService` | 會寫入。繼承 `FsObserve`，寫入端也能讀取 |
 
@@ -1383,7 +1383,7 @@ pub struct SecurityInfo { /* Linux 與 macOS 的權限位元，或 Windows 的 D
 
 `expect` 的父目錄可以是本批建立的目錄：`CreateDir` 的 `OpOutcome::result` 帶有新目錄的身分，`Observation::under(&created, name)` 以它推導子項目的預期觀測。這就是 §6.3 步驟 1「本批建立的目錄，以建立時記下的身分核對」。
 
-**前置條件**：`HomePath` 已依 §6.1 正規化。`temp` 是 `StagedTemp`，只能由 `TempJournal::stage` 取得，所以名稱已先寫入 journal（§4.13、§6.5）。`raw_temp_name` 只有 `TempJournal` 呼叫；`remove_temp` 只有 `TempJournal::finish` 與 `RecoveryManager::clean_stale` 呼叫（§11.3）。`remove_temp` 不接收 `StagedTemp`：它清理的是已登記過的名稱，不建立新的暫存檔，也不寫入 journal。
+**前置條件**：`HomePath` 已依 §6.1 正規化。`temp` 是 `StagedTemp`，只能由 `TempJournal::stage` 取得，所以名稱已先寫入 journal（§4.13、§6.5）。`raw_temp_name` 只有 `TempJournal` 呼叫；`remove_temp` 只有 `TempJournal::finish` 與 `TempJournal::clean_stale` 呼叫（§11.3）。`remove_temp` 不接收 `StagedTemp`：它清理的是已登記過的名稱，不建立新的暫存檔，也不寫入 journal。
 
 **後置條件**：
 
@@ -1496,7 +1496,7 @@ impl<'a> BoundFs<'a> {
 
 這兩道檢查防的是誤用：忘記取得鎖定、把鎖定用在另一個實作上。在同一個程序內刻意實作假的 trait 來偽造，不在防範的範圍內；§11.3 另以測試限制只有 platform 與 testkit 能實作 `FsLockAcquire` 與 `FsIdentity`。
 
-執行檔對會寫入的子指令，在讀取任何設定之前呼叫 `acquire`，接著以 `bind` 取得 `BoundFs`，呼叫 `RecoveryManager::clean_stale`（§4.13）。不寫入的子指令不呼叫 `acquire`，只以 `FsLockProbe` 探測，探測得到的共享鎖定持有到掃描 `txn/` 結束（§4.13、§6.7）。
+執行檔對會寫入的子指令，在讀取任何設定之前呼叫 `acquire`，接著以 `bind` 取得 `BoundFs`，呼叫 `TempJournal::clean_stale`（§4.13）。不寫入的子指令不呼叫 `acquire`，只以 `FsLockProbe` 探測，探測得到的共享鎖定持有到掃描 `txn/` 結束（§4.13、§6.7）。
 
 **錯誤**：`FsError` 不是診斷；呼叫它的類別把它轉成自己的代碼，例如 `config.read-failed`、`template.read-failed`。本節只產生 `lock.busy`（另一個 rosamta 程序正在執行，附鎖定檔的路徑）、`lock.failed`（建立狀態目錄或開啟鎖定檔失敗）與 `lock.apply-in-progress`（不寫入的指令探測到另一個程序正在寫入，§4.13）。`ForeignLock` 表示程式本身的錯誤（執行檔只會把同一個實作交給 `acquire` 與 `bind`），呼叫端以 `lock.failed` 回報。
 
@@ -1733,7 +1733,7 @@ C3 的 `action`、`disposition` 在本節以 enum 表示，保留原因隨 `Reta
 
 ### 4.13 RecoveryManager 與 TempJournal
 
-**責任**：`RecoveryManager` 保存回復快照、記錄本批的每一個操作，在失敗時依相反順序回復（§6.5、§6.6），並清理快照與暫存檔，也負責清理程序中止後殘留的批次目錄。`TempJournal` 登記暫存檔的名稱，是 `StagedTemp` 唯一的發行者，套用、管理與初始化共用它（§6.5）。
+**責任**：`RecoveryManager` 保存回復快照、記錄本批的每一個操作，在失敗時依相反順序回復（§6.5、§6.6），並清理本批的快照與暫存檔。`TempJournal` 登記暫存檔的名稱，是 `StagedTemp` 唯一的發行者，套用、管理與初始化共用它；它也負責清理程序中止後殘留的批次目錄（§6.5）。殘留的清理只依 journal 刪除暫存檔，再刪除整個批次目錄，快照跟著目錄刪除，所以不需要知道快照的格式，快照格式留在 `recovery` 內部。
 
 **介面**（`journal`）：
 
@@ -1750,6 +1750,12 @@ impl<'a> TempJournal<'a> {
     pub fn stage(&mut self, target: &HomePath) -> Result<StagedTemp, FsError>;
     /// 以 BoundFs::remove_temp 刪除仍存在的已登記暫存檔，再刪除 txn/<op_id>/。失敗只回報警告 apply.cleanup。
     pub fn finish(self, diags: &mut Diagnostics);
+
+    /// 取得鎖定後、規劃前，清理殘留的批次目錄（§6.5）。由執行檔呼叫。
+    pub fn clean_stale(bound: &BoundFs<'_>, host: &HostContext, diags: &mut Diagnostics);
+    /// 不取得鎖定的指令：只提示殘留的批次目錄，不刪除。
+    pub fn report_stale(fs: &dyn FsObserve, probe: &dyn FsLockProbe, host: &HostContext,
+                        diags: &mut Diagnostics);
 }
 ```
 
@@ -1785,12 +1791,6 @@ impl<'a> RecoveryManager<'a> {
     pub fn rollback(self, diags: &mut Diagnostics) -> RecoveryReport;
     /// 批次成功：依 journal 清理暫存檔，刪除 txn/<批次編號>/（C4 的 finish）。
     pub fn finish(self, diags: &mut Diagnostics);
-
-    /// 取得鎖定後、規劃前，清理殘留的批次目錄（§6.5）。由執行檔呼叫。
-    pub fn clean_stale(bound: &BoundFs<'_>, host: &HostContext, diags: &mut Diagnostics);
-    /// 不取得鎖定的指令：只提示殘留的批次目錄，不刪除。
-    pub fn report_stale(fs: &dyn FsObserve, probe: &dyn FsLockProbe, host: &HostContext,
-                        diags: &mut Diagnostics);
 }
 
 pub enum Done {
@@ -1840,7 +1840,7 @@ pub enum RecoveryFailureKind {
 
 **錯誤**：`begin`、`temp_name`、`capture` 回傳 `FsError`，觀測失效為 `FsErrorKind::Stale`，由 `Executor` 加上項目轉成 `ExecError`（§4.14）。`ExecError` 定義在 `exec`，而 `exec` 依賴 `recovery`，`recovery` 因此不使用它。`RecoveryFailureKind` 的每個值有固定的字串：`recovery.changed`（回復前的核對不符）、`recovery.snapshot-mismatch`、`recovery.occupied`（位置已被占用，A22）、`recovery.dir-not-empty`、`recovery.failed`（附作業系統的錯誤）。警告：`apply.cleanup`、`apply.stale-batch`、`lock.apply-in-progress`、`recovery.journal-corrupt`。
 
-**隱藏的設計決定**：快照的命名與保存位置；回復的順序；備份在回復後的處理。journal 的格式與暫存檔的命名只在 `TempJournal`。
+**隱藏的設計決定**：快照的命名與保存位置；回復的順序；備份在回復後的處理。journal 的格式、暫存檔的命名與殘留批次的清理只在 `TempJournal`；快照的格式只在 `RecoveryManager`。
 
 ### 4.14 Executor
 
@@ -1998,7 +1998,7 @@ C4 的 `preview` 與 `apply` 分開，只有套用要求 `&WriteLock`。`ApplySe
 
 `preview` 在第 7 步後回傳計畫；第 8 步只在套用時阻擋，預覽照常回傳計畫，並在計畫中標出嚴格模式將不寫入任何輸出（FR-DRF-003）。`apply` 與 `apply_with_layout` 在第 8 步通過後到達 `AfterPreflight`，建立 `ApprovedPlan`，交給 `Executor::execute`，回傳它的回報。
 
-**前置條件**：套用時已取得鎖定，執行檔已呼叫 `RecoveryManager::clean_stale`；預覽時執行檔已呼叫 `report_stale`。`apply_with_layout` 的 `layout` 已依 §5.2 檢查過，三個目錄互不包含。
+**前置條件**：套用時已取得鎖定，執行檔已呼叫 `TempJournal::clean_stale`；預覽時執行檔已呼叫 `report_stale`。`apply_with_layout` 的 `layout` 已依 §5.2 檢查過，三個目錄互不包含。
 
 `apply_with_layout` 讓初始化把第 1 步建立的 `Layout` 直接交給套用：初始化剛寫入本機設定，`apply` 若再讀一次，結果取決於寫入是否已完成，形成時序上的耦合；初始化也只依賴 `ApplyUseCase`，測試可以換成假的套用。
 
@@ -2120,7 +2120,7 @@ C4 的 `GitClient.clone_into` 接收字串位址與從持有目錄衍生的 `des
    比較包含狀態變更時間（ASM-23）：一般程式能把修改時間設回原值，Linux 與 macOS 上卻無法設定狀態變更時間，所以修改內容、大小不變又還原修改時間的情況也會被發現。Windows 的 `ChangeTime` 可由程式設回，同時還原兩個時間的修改偵測不到。另一個限制是比較之後到刪除單一項目之間的空窗：`RemoveTree` 逐項核對身分，能發現新增與替換，但同一個檔案在這段空窗內被就地修改時，仍會被刪除（§6.3 的空窗）。
 6. 指定了 `repo` 而且 `req.apply` 有值時，以 `ApplyUseCase::apply_with_layout` 執行第一次套用，傳入第 1 步建立的 `Layout`，不重新讀取本機設定（FR-INI-001、FR-INI-011），回報放在 `apply`。沒有指定 `repo` 時不套用（04 §2）。
 
-**前置條件**：已取得鎖定，執行檔已呼叫 `RecoveryManager::clean_stale`。
+**前置條件**：已取得鎖定，執行檔已呼叫 `TempJournal::clean_stale`。
 
 **後置條件**：
 
@@ -3155,7 +3155,7 @@ IF-001 的每項操作是 `rosamta` 的一個子指令。預覽、摘要與套�
 
 1. 解析參數。`help`、`--help`、`--version` 與 `schema` 到此輸出並結束，不收集主機資訊，不讀取任何檔案（IF-002）。
 2. 以 platform 收集 `HostContext`，以 `rosamta_platform::default_fs()` 建立檔案系統的實作，並建立 `GitClient`；`SyncHook` 使用 `NoSync`。
-3. 會寫入的子指令（`init`、`apply`、`add`、`modify`、`forget`）依序呼叫 `Layout::state_dir`、`WriteLock::acquire`、`WriteLock::bind` 與 `RecoveryManager::clean_stale`。其他子指令只把實作當作 `FsObserve` 與 `FsLockProbe` 傳給 `report_stale`。
+3. 會寫入的子指令（`init`、`apply`、`add`、`modify`、`forget`）依序呼叫 `Layout::state_dir`、`WriteLock::acquire`、`WriteLock::bind` 與 `TempJournal::clean_stale`。其他子指令只把實作當作 `FsObserve` 與 `FsLockProbe` 傳給 `report_stale`。
 4. 呼叫 core：
    - `diff`、`status`、`apply`：`ApplyRequest` 的 `started_at` 是執行檔取得的目前時間，core 不讀取時間（§8.1）。
    - `init`：`InitializationService::initialize`，第一次套用的請求同上。
@@ -3469,8 +3469,8 @@ Valente 以 conceptual integrity 指系統的一致性：同類的問題以同�
 | `WriteLock`、`BoundFs` | 表示持有鎖定，並建立寫入的證明 | `FsLockAcquire`、`FsMutate`、`InstanceToken` | 封裝：欄位私有，只有 core 能建立 | 修正後通過（D8） |
 | `StateStore` | 狀態檔的格式、載入與提交 | `FsObserve`、`BoundFs`、`Layout`、`SyncHook` | SRP：快照與回復在 `RecoveryManager` | 通過 |
 | `Planner` | `targets` 與 `plan` 都從設定與觀測推出計畫 | `FsObserve`、`HostContext`、`Layout`、`PlanInput` 的八項資料 | 不接收 `AnalysisContext`，避免 `plan` 與 `preflight` 循環（§4.12） | 通過 |
-| `RecoveryManager` | 本批的快照與回復，以及跨批次的殘留清理 | `BoundFs`、`TempJournal`、`FsObserve`、`FsLockProbe`、`Layout`、`SyncHook`、`LoadedState` | 修正前回傳 `exec` 的型別，形成循環 | 修正後通過（D4、D6）；兩種責任見 A3 |
-| `TempJournal` | 只登記與清理暫存檔，不知道是哪一種操作 | `BoundFs` | SRP；不重做高層的操作，所以不依賴 `config`、`docedit`、`manage` | 通過 |
+| `RecoveryManager` | 本批的快照與回復 | `BoundFs`、`TempJournal`、`FsObserve`、`Layout`、`SyncHook`、`LoadedState` | 修正前回傳 `exec` 的型別，形成循環；修正前也負責跨批次的殘留清理 | 修正後通過（D4、D15） |
+| `TempJournal` | 只登記與清理暫存檔，包括殘留的批次目錄，不知道是哪一種操作 | `BoundFs`、`FsObserve`、`FsLockProbe`、`HostContext`、`Layout` | SRP；不重做高層的操作，所以不依賴 `config`、`docedit`、`manage`；不讀快照，所以不依賴 `recovery` | 修正後通過（D6、D15） |
 | `Executor` | 執行計畫、提交狀態、交給回復 | `FsMutate`、`WriteLock`、`StateStore`、`RecoveryManager`、`SyncHook`、`ApprovedPlan` | — | 通過 |
 | `ApplyService` | Facade，只排列步驟，沒有自己的判定 | 依賴最多：`ConfigLoader`、`StateStore`、`ValueResolver`、`SourceLoader`、`Planner`、`PreflightChecker`、`Executor` | Facade 的出向依賴多是預期的，依賴的都是公開介面；入向依賴只有執行檔，`InitializationService` 經由 `ApplyUseCase` | 通過 |
 | `InitializationService` | 準備來源目錄與本機設定，重用套用 | `FsMutate`、`WriteLock`、`TempJournal`、`GitClient`、`ApplyUseCase`、`ConfigLoader`、`TomlEditor` | DIP：git 經由 trait | 通過 |
@@ -3493,7 +3493,7 @@ core 另外啟用 `clippy::unwrap_used` 與 `clippy::expect_used`（§11.1）。
 - module 之間的引用一律寫成 `crate::<module>`，`super::` 只用在同一個 module 內。測試收集每個 module 引用的 `crate::<module>`，與 §3.2 的「可依賴」比對；出現 `super::super` 也視為失敗。
 - 唯讀的 module（`config`、`template`、`plan`、`preflight`、`query`）不得引用 `ports::FsMutate` 與 `ports::FsLockAcquire`（§3.2）。`FsLockAcquire::lock_exclusive` 只在 `ports` 的 `WriteLock::acquire` 呼叫。
 - workspace 的測試（`only_platform_and_testkit_impl_lock_acquire`）掃描各 crate 的 `impl … for`，只有 platform 與 testkit 能實作 `FsLockAcquire` 與 `FsIdentity`（§4.10）。
-- `pub(crate)` 無法限制成只有某個 module 能呼叫，所以測試另外確認四個建構函式的呼叫位置：`TemplateValues` 只在 `preflight`、`DesiredContent` 只在 `plan`、`ApprovedPlan` 只在 `apply`、`StagedTemp` 只在 `journal`。`FsMutate::raw_temp_name` 也只在 `journal` 呼叫，`remove_temp` 只在 `journal` 與 `recovery` 呼叫。`#[cfg(test)]` 的單元測試檔不在此限，§5.11 的判定等單元測試要直接建立這些值（§8.1）。依 §4 的介面，這四個型別都只有上述的建立者（§4.5、§4.12、§4.14、§4.15）。
+- `pub(crate)` 無法限制成只有某個 module 能呼叫，所以測試另外確認四個建構函式的呼叫位置：`TemplateValues` 只在 `preflight`、`DesiredContent` 只在 `plan`、`ApprovedPlan` 只在 `apply`、`StagedTemp` 只在 `journal`。`FsMutate::raw_temp_name` 與 `remove_temp` 也只在 `journal` 呼叫。`#[cfg(test)]` 的單元測試檔不在此限，§5.11 的判定等單元測試要直接建立這些值（§8.1）。依 §4 的介面，這四個型別都只有上述的建立者（§4.5、§4.12、§4.14、§4.15）。
 
 ### 11.4 發現的問題與處理
 
@@ -3515,13 +3515,13 @@ core 另外啟用 `clippy::unwrap_used` 與 `clippy::expect_used`（§11.1）。
 | D12 | 遠端位址以字串原樣交給 git：`https://<權杖>@host` 會把權杖寫進 `.git/config` 與診斷，以 `-` 開頭的 SSH 使用者名稱會被當成選項；git 子程序繼承全部環境變數，`GIT_DIR`、`GIT_SSH_COMMAND` 可改變它的行為；clone 時會執行遠端 `.gitattributes` 指定的 filter 程式 | 封裝、最小權限 | 新增 `ports` 的 `RepoUrl`，`GitClient` 只接收它；git 子程序先清除環境變數，再依平台的大小寫規則放回白名單；clone 改為 `--no-checkout`、寫入 `info/attributes`、`checkout` 三步（§4.16、§6.3；SDS W-6） |
 | D13 | 渲染、讀檔與差異都沒有上限：沒有結束條件的範本會讓預覽停不下來，數百個大檔的期望內容與目前內容同時留在記憶體中，兩個差異很大的大檔讓 diff 計算超過 USE-001 的時間 | 資源界限 | 範本啟用 fuel、遞迴深度與 16 MiB 的 `LimitedWriter`；`read_file` 與 `Content::Keep` 要求上限；`SourceLoader::load` 載入原樣複製的來源時就計入 256 MiB 的 `PlanBudget`，`Planner::plan` 接著逐項累計；diff 每個檔案 2 秒逾時，JSON 以 `diff_skipped` 表示（§2.3、§4.5、§4.6、§4.10、§4.12、§9.4；SDS W-7） |
 | D14 | home 只檢查是存在的絕對路徑，`HOME=/tmp` 時其他帳號能在其中預先放入連結；目標的上層是未受管理的檔案時，到執行 `CreateDir` 才失敗，前面的項目都要回復；回復本批建立的目錄時，若其他程式放入了檔案，目錄被保留卻不列為未能回復；新建上層目錄的權限沒有說明；Windows 的取代在關閉核對的 handle 後才改名 | 最小權限、fail-fast、資訊完整 | home 須屬於目前的使用者，不能是 world-writable 或根目錄（`host.home-invalid`）；預檢新增 `target.ancestor-not-dir`；回復新增 `RecoveryFailureKind::DirNotEmpty`；目錄權限列為已知限制；Windows 改用 `FileRenameInfoEx`，退回 `MoveFileExW`（§4.6、§4.12、§6.1、§6.3、§6.6、§7.2；SDS W-8） |
+| D15 | `RecoveryManager` 同時負責本批的回復與跨批次的殘留清理。原本列為接受的 A3，理由是兩者都依賴批次目錄中快照的格式；但殘留的清理只依 journal 刪除暫存檔，再刪除整個批次目錄，快照跟著目錄刪除，用不到快照的格式 | SRP | `clean_stale`、`report_stale` 移到 `TempJournal`，套用、管理與初始化無論正常結束或中途停止，都用同一套核對與刪除規則；快照的格式留在 `recovery` 內部；`remove_temp` 只有 `journal` 呼叫（§3.2、§4.10、§4.13、§11.3；設計審查 B-12） |
 
 接受、不修改的問題：
 
 | 編號 | 問題 | 不修改的理由 |
 | --- | --- | --- |
 | A2 | `AnalysisContext` 借用八種資料，`PreflightChecker` 經由它讀取設定與值的內部（耦合面寬、Demeter） | 預檢的本質是檢查整批輸入的一致性，需要看到全部資料。呼叫者只有 `ApplyService`，借用都是唯讀的；依階段拆成不同的 context，會在三個型別重複大部分欄位 |
-| A3 | `RecoveryManager` 同時負責本批的回復與跨批次的殘留清理（SRP） | journal 的格式已移到 `TempJournal`（D10），但兩者仍都依賴批次目錄中快照的格式。拆開後，這個格式就要成為兩個類別之間的公開介面，違反資訊隱藏（§4.13） |
 | A4 | `ManifestService` 持有 `StateStore`，只有 `forget` 使用（內聚） | 三個方法共用 manifest 的修改規則：以 `TomlEditor` 修改、以 `parse_manifest` 確認、依載入時的版本取代（§4.8）。把 `forget` 拆成另一個服務，就要重複這段規則 |
 | A5 | `ApplyService` 自行載入設定，`QueryService` 卻在建構時接收已載入的資料，兩種服務的建構方式不同（conceptual integrity） | `ApplyService` 是 Facade：初始化在建立來源目錄之後要重新載入（§4.16），預覽與套用也必須以相同方式載入。查詢沒有這個需求；由執行檔載入一次，`query` 與 `list` 就能共用同一段流程（§9.3） |
 

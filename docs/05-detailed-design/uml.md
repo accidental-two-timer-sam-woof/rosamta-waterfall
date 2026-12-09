@@ -787,8 +787,6 @@ classDiagram
         +record(done)
         +rollback(diags) RecoveryReport
         +finish(diags)
-        +clean_stale(bound, host, diags)$
-        +report_stale(fs, probe, host, diags)$
     }
     class ApplyReport {
         +batch Option~BatchId~
@@ -836,6 +834,8 @@ classDiagram
         +open(bound, state_dir, op_id)$ Result~TempJournal~
         +stage(target) Result~StagedTemp~
         +finish(diags)
+        +clean_stale(bound, host, diags)$
+        +report_stale(fs, probe, host, diags)$
     }
     class StagedTemp
     class StateStore
@@ -876,12 +876,11 @@ classDiagram
     Executor ..> StateStore : 提交
     Executor ..> BoundFs : bind 後寫入
     Executor ..> ApplyReport : 產生
-    RecoveryManager ..> BoundFs : clean_stale 以 remove_temp 刪除
-    RecoveryManager ..> FsLockProbe : report_stale
     RecoveryManager ..> RecoveryReport : 產生
     RecoveryManager *-- TempJournal : 本批的 journal
     TempJournal ..> StagedTemp : 唯一的發行者
     TempJournal ..> BoundFs : raw_temp_name、append_line、remove_temp
+    TempJournal ..> FsLockProbe : report_stale
     ApplyReport ..> ApplyOutcome : 計算
     ApplyReport *-- "0..*" ItemResult
     ApplyReport *-- "0..1" RecoveryReport
