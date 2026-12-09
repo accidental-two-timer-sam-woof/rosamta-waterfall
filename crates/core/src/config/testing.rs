@@ -64,8 +64,8 @@ impl EffectiveConfigBuilder {
         self
     }
 
-    /// An output that errors kept out of the manifest while its `target`
-    /// was valid. It is also declared with errors.
+    /// An output that errors kept out of the manifest, with the platforms
+    /// whose `target` was valid. It is also declared with errors.
     pub fn broken_target(mut self, name: OutputName, targets: PlatformTargets) -> Self {
         self.declared_with_errors.insert(name.clone());
         self.manifest.broken_targets.insert(name, targets);

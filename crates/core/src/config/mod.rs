@@ -71,8 +71,8 @@ pub struct Manifest {
     outputs: BTreeMap<OutputName, OutputDefinition>,
     /// Built-in outputs with `removed = true` (§5.13).
     removed_builtins: BTreeMap<OutputName, SourceLocation>,
-    /// Outputs that errors kept out of `outputs` while their merged
-    /// `target` was valid (§4.3).
+    /// Outputs that errors kept out of `outputs`, with the platforms whose
+    /// merged `target` was valid; invalid platforms are `None` (§4.3).
     broken_targets: BTreeMap<OutputName, PlatformTargets>,
 }
 
