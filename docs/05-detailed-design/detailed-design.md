@@ -1255,6 +1255,9 @@ pub trait FsObserve {
     fn list_dir(&self, at: &HomePath) -> Result<Vec<DirEntry>, FsError>;
     fn location_key(&self, at: &HomePath) -> Result<LocationKey, FsError>;
     fn case_sensitive(&self, dir: &HomePath) -> Result<bool, FsError>;
+    /// home 目錄本身的身分。HomePath 不能表示 home，Observation::parents 也不含 home，所以另設這個方法。
+    /// platform 的實作在啟動時已開啟並持有 home 的 handle（§6.1），回傳這個 handle 的身分。
+    fn home_id(&self) -> Result<FileId, FsError>;
     /// 走訪 at 之下的整個目錄樹。走訪經由從 home 起持有的 handle，結束時依 §6.3 步驟 4 確認路徑仍通往 at。
     fn list_tree(&self, at: &HomePath) -> Result<TreeListing, FsError>;
     /// 讀取一般檔案的綁定版本：prepare 走訪並核對類型，execute 經由持有的 handle 開檔讀取，
@@ -1758,7 +1761,7 @@ journal 每行登記一個暫存檔，內容是 8 位十六進位的 CRC32、一
 ```
 
 - `parent`：暫存檔所在目錄在 home 內的相對路徑。`null` 表示 home 根目錄本身，例如 `~/.gitconfig` 的暫存檔，讀入後對應 `remove_temp` 的 `parent` 為 `None`（`HomePath` 不允許空路徑）。
-- `dir_id`：該目錄的 `PersistentId`，寫法同狀態檔的 `parent`（§5.10）。清理時核對它，目錄被換成別的目錄時不刪除；`parent` 為 `null` 時核對 home 目錄的 `PersistentId`。
+- `dir_id`：該目錄的 `PersistentId`，寫法同狀態檔的 `parent`（§5.10）。`stage` 登記時取得：子目錄以 `inspect` 觀測該目錄，取觀測中的 `FileId`；home 根目錄取 `FsObserve::home_id`。兩者都以 `FileId::persistent` 轉換。清理時核對它，目錄被換成別的目錄時不刪除；`parent` 為 `null` 時核對 home 目錄的 `PersistentId`。
 - `name`：暫存檔的名稱，必須符合 `^\.[^/]+\.rosamta-tmp\.[0-9]+(\.[0-9]+)?$`，清理時再檢查一次，journal 被改寫成其他名稱時不刪除。
 - CRC32 以 JSON 的位元組計算（crc32fast），用來分辨程序中止時寫到一半的最後一行與其他損毀。
 
