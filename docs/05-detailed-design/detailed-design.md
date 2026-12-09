@@ -3410,7 +3410,7 @@ JSON 的型別定義在執行檔的 `output::json`（§9.10），由 core 的型
 | `TemplateValues` | `PreflightChecker::check_inputs`（§4.5） | 交給範本的值都通過了型別檢查 |
 | `DesiredContent` | `Planner`（§4.12） | 寫入的內容來自預檢時的那一次渲染或讀取（A24） |
 | `StagedTemp` | `TempJournal::stage`（§4.13） | 每個暫存檔在建立前都已登記在 journal，中止後能依 journal 清理 |
-| `ApprovedPlan` | `ApplyService`（§4.14） | `Executor` 只執行通過預檢與模式檢查的計畫 |
+| `ApprovedPlan` | `ApplyService`（§4.15） | `Executor` 只執行通過預檢與模式檢查的計畫。型別只保證計畫由 `apply` 建立；`apply` 有沒有先跑預檢，由 06 測試計畫的 CFG-06、A2、A4、INI-03 驗證 |
 | `RawPath`、`HomePath`、`SourceRelPath` 與名稱的 newtype | 各自的 `parse`、`expand` 與 `FromStr`（§4.1） | 路徑已依 §6.1 正規化，名稱符合 §5.3 的格式 |
 
 `TemplateValues`、`DesiredContent`、`ApprovedPlan`、`StagedTemp` 的建構函式是 `pub(crate)`，Rust 無法進一步限制成只有某個 module 能呼叫，所以由 §11.3 的檢查補上。
