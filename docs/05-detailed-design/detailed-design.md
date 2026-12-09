@@ -1760,7 +1760,7 @@ journal 每行登記一個暫存檔，內容是 8 位十六進位的 CRC32、一
 1a2b3c4d {"parent":".config/ghostty","dir_id":{"file_id":"00000000000002f1"},"name":".config.rosamta-tmp.4242.3"}
 ```
 
-- `parent`：暫存檔所在目錄在 home 內的相對路徑。`null` 表示 home 根目錄本身，例如 `~/.gitconfig` 的暫存檔，讀入後對應 `remove_temp` 的 `parent` 為 `None`（`HomePath` 不允許空路徑）。
+- `parent`：暫存檔所在目錄在 home 內的相對路徑。`null` 表示 home 根目錄本身，例如 `~/.gitconfig` 的暫存檔，讀入後對應 `remove_temp` 的 `parent` 為 `None`（`HomePath` 不允許空路徑）。這個鍵必須出現：缺少 `parent` 的行無法分辨是 home 根目錄還是被改寫過，視為無法解析的損毀行，依下方損毀行的規則處理（§6.5）；CRC32 相符而缺少 `parent` 的行不是寫到一半，即使是最後一行也視為損毀。單元測試分別以 `"parent":null`、缺少 `parent` 與子目錄路徑的行，確認解析成 home 根目錄、損毀與子目錄（§8.4）。
 - `dir_id`：該目錄的 `PersistentId`，寫法同狀態檔的 `parent`（§5.10）。`stage` 登記時取得：子目錄以 `inspect` 觀測該目錄，取觀測中的 `FileId`；home 根目錄取 `FsObserve::home_id`。兩者都以 `FileId::persistent` 轉換。清理時核對它，目錄被換成別的目錄時不刪除；`parent` 為 `null` 時核對 home 目錄的 `PersistentId`。
 - `name`：暫存檔的名稱，必須符合 `^\.[^/]+\.rosamta-tmp\.[0-9]+(\.[0-9]+)?$`，清理時再檢查一次，journal 被改寫成其他名稱時不刪除。
 - CRC32 以 JSON 的位元組計算（crc32fast），用來分辨程序中止時寫到一半的最後一行與其他損毀。
@@ -2999,7 +2999,7 @@ testkit 的 `FaultFs` 包裝任一檔案系統實作，同樣實作四個 trait�
 
 | 位置 | 內容 | 使用 testkit |
 | --- | --- | --- |
-| core 的單元測試（`#[cfg(test)]`） | 純邏輯：路徑正規化、位置鍵的比較、§5.11 的判定、設定檔與狀態檔的解析、範本的引用分析 | 否 |
+| core 的單元測試（`#[cfg(test)]`） | 純邏輯：路徑正規化、位置鍵的比較、§5.11 的判定、設定檔、狀態檔與 journal 的解析、範本的引用分析 | 否 |
 | core 的 integration test（`rosamta-core/tests/`） | 服務搭配真實的檔案系統：觀測與綁定、執行與回復，以及以同步點與故障注入撰寫的情境 | 是 |
 | platform 的測試 | 每個 `ASM-NN` 的平台行為，延續 pilot 的測試 | 否 |
 | 執行檔的測試（`rosamta/tests/`） | 子指令、輸出格式、exit code、程序中止 | 是，用來建立測試用的 home |
