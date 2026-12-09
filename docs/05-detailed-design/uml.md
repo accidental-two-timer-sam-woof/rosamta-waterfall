@@ -879,7 +879,7 @@ classDiagram
     RecoveryManager ..> RecoveryReport : 產生
     RecoveryManager *-- TempJournal : 本批的 journal
     TempJournal ..> StagedTemp : 唯一的發行者
-    TempJournal ..> BoundFs : raw_temp_name、append_line、remove_temp
+    TempJournal ..> BoundFs : raw_temp_name、append_line、remove_temp、RemoveTree
     TempJournal ..> FsLockProbe : report_stale
     ApplyReport ..> ApplyOutcome : 計算
     ApplyReport *-- "0..*" ItemResult
