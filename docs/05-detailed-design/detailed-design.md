@@ -415,7 +415,7 @@ pub struct LoadedFile { pub origin: Origin, pub text: String, pub observation: O
 pub struct Manifest {
     outputs: BTreeMap<OutputName, OutputDefinition>,      // 合併內建宣告與覆寫後的有效輸出
     removed_builtins: BTreeMap<OutputName, SourceLocation>, // removed = true 的內建輸出（§5.13）
-    broken_targets: BTreeMap<OutputName, PlatformTargets>,  // 有錯誤而未進入 outputs、但 target 沒錯的輸出（§4.3）
+    broken_targets: BTreeMap<OutputName, PlatformTargets>,  // 有錯誤而未進入 outputs 的輸出，只含沒錯的平台的 target（§4.3）
 }
 impl Manifest {
     pub fn get(&self, name: &OutputName) -> Option<&OutputDefinition>;
@@ -655,7 +655,7 @@ pub mod schema {
 - 本機設定不存在時為空；`profile.toml` 不存在時 `Profile` 為空；`modules/` 不存在時沒有使用者模組；`manifest.toml` 不存在是錯誤（§5.4）。
 - `modules/` 依 §5.5 遞迴讀取所有 `*.toml`，其他副檔名略過。檔案依路徑排序後讀取，但結果與順序無關：同一模組在兩個檔案宣告是錯誤，不由順序決定。
 - 內建輸出依 §5.4 與覆寫合併：以屬性為單位，`target` 的表格形式依平台合併；`removed = true` 的內建輸出不進入 `Manifest::get`，只列在 `removed_builtins`（§5.13）。
-- 語法錯誤時，該檔案只回報語法錯誤，整個檔案不進入結果。語法正確時，每個輸出表格、模組宣告與 Profile 條件分別檢查，一個表格的錯誤不影響其他表格。有錯誤的輸出不進入 `Manifest`，但 `is_declared` 仍認得它的名稱。錯誤不在 `target` 時（例如只有 `permissions` 不合法），合併後的 `target` 另外留在 `broken_targets`，讓同一次預檢仍能檢查它與其他輸出的碰撞（USE-004）。
+- 語法錯誤時，該檔案只回報語法錯誤，整個檔案不進入結果。語法正確時，每個輸出表格、模組宣告與 Profile 條件分別檢查，一個表格的錯誤不影響其他表格。有錯誤的輸出不進入 `Manifest`，但 `is_declared` 仍認得它的名稱。合併後的 `target` 依平台分開看，沒錯的平台另外留在 `broken_targets`，有錯的平台留空，讓同一次預檢仍能檢查它與其他輸出的碰撞（USE-004）。例如只有 `permissions` 不合法時，宣告的平台都留下；`target.windows` 寫錯時，Linux 與 macOS 仍留下。三個平台都沒有可用的 `target` 時不列入。
 - 有任何錯誤時 `is_complete()` 為 `false`。套用與查詢依此決定是否繼續（§4.6、§4.9）。
 - `target` 與 `source` 只檢查語法（`RawPath::parse`），三個平台的 `target` 都檢查。展開要用到目前主機的環境變數，由預檢處理（§4.6）。
 
