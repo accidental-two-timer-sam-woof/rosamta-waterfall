@@ -104,6 +104,7 @@ pub fn run_all<F: Fixture>(make: impl Fn() -> F) {
     bind_rejects_a_lock_from_another_instance(&make);
     remove_temp_checks_dir_name_and_kind(&make);
     remove_temp_in_the_home_root(&make);
+    remove_temp_treats_a_missing_parent_as_done(&make);
     read_checks_the_prepare_observation(&make);
     confirm_checks_content_and_mode(&make);
     symlink_takeover_and_restore(&make);
@@ -451,6 +452,41 @@ pub fn remove_temp_checks_dir_name_and_kind<F: Fixture>(make: impl Fn() -> F) {
     bound
         .remove_temp(Some(&dir), &dir_id, &name)
         .unwrap_or_else(|e| panic!("remove_temp again: {e}"));
+}
+
+/// `remove_temp` treats a missing `parent` or ancestor as done (§4.10),
+/// but a different directory at the same path is still `Stale(Parent)`.
+pub fn remove_temp_treats_a_missing_parent_as_done<F: Fixture>(make: impl Fn() -> F) {
+    let fx = make();
+    fx.put_dir("a/d");
+    let lock = lock(&fx);
+    let bound = lock.bind(fx.fs()).unwrap_or_else(|e| panic!("bind: {e}"));
+    let dir = path("a/d");
+    let dir_id = observe(&fx, "a/d").id().expect("a/d exists").persistent();
+    let temp = bound.raw_temp_name(&path("a/d/f"));
+    let name = temp.file_name().to_owned();
+    fx.put_file(temp.as_str(), b"t");
+
+    fx.put_rename("a/d", "a/moved");
+    bound
+        .remove_temp(Some(&dir), &dir_id, &name)
+        .unwrap_or_else(|e| panic!("remove_temp with a missing parent: {e}"));
+    let moved = format!("a/moved/{name}");
+    assert!(
+        fx.read(&moved).is_some(),
+        "a moved directory keeps its files"
+    );
+
+    fx.put_rename("a", "a2");
+    bound
+        .remove_temp(Some(&dir), &dir_id, &name)
+        .unwrap_or_else(|e| panic!("remove_temp with a missing ancestor: {e}"));
+
+    fx.put_dir("a/d");
+    let err = bound
+        .remove_temp(Some(&dir), &dir_id, &name)
+        .expect_err("a different directory at the same path");
+    assert!(is_stale(&err), "{err:?}");
 }
 
 /// A temporary file directly in home (`parent` is `None`) is checked
