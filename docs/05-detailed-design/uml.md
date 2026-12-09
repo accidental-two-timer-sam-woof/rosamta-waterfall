@@ -699,7 +699,7 @@ classDiagram
 
 ## 8. 詳細類別圖 D6：規劃、執行與回復
 
-對應 §4.12–§4.15，細化 03 的 C3 與 C4 的套用部分。`DesiredContent` 只由 `Planner` 建立，`ApprovedPlan` 只由 `ApplyService` 在預檢與模式檢查通過後建立；`Executor` 只接收 `ApprovedPlan`，只寫入 `DesiredContent` 的位元組。`Planner` 只持有 `FsObserve`；`Executor` 以 `WriteLock::bind` 取得 `BoundFs`，交給 `RecoveryManager` 與 `StateStore`。`RecoveryManager::temp_name` 委派給它持有的 `TempJournal`，`StagedTemp` 只由 `TempJournal` 發行。`TempJournal::finish` 與 `RecoveryManager::clean_stale` 以 `BoundFs::remove_temp` 刪除暫存檔，不經由 `StagedTemp`，也不建立新的 journal，清理不會形成循環。`ApplyPlan` 不公開規劃時的 `LoadedState`，`Executor` 經由 `ApprovedPlan::state_base`（`pub(crate)`，圖中以 `~` 表示）取得。`ApplyOutcome` 的七個值與 exit code 的對應都在 core（§9.7）。`ApplyService` 載入原樣複製的來源時就以 `SourceLoader::load` 計入 `PlanBudget`，`Planner::plan` 從 `used_bytes` 接著逐項累計，超過時停止渲染與讀取。回復本批建立的目錄時，其中有其他程式放入的項目就保留，記為 `RecoveryFailureKind::DirNotEmpty`。
+對應 §4.12–§4.15，細化 03 的 C3 與 C4 的套用部分。`DesiredContent` 只由 `Planner` 建立，`ApprovedPlan` 只由 `ApplyService` 在預檢與模式檢查通過後建立；`Executor` 只接收 `ApprovedPlan`，只寫入 `DesiredContent` 的位元組。`Planner` 只持有 `FsObserve`；`Executor` 以 `WriteLock::bind` 取得 `BoundFs`，交給 `RecoveryManager` 與 `StateStore`。`RecoveryManager::temp_name` 委派給它持有的 `TempJournal`，`StagedTemp` 只由 `TempJournal` 發行。`TempJournal::finish` 與 `TempJournal::clean_stale` 以 `BoundFs::remove_temp` 刪除暫存檔，不經由 `StagedTemp`，也不建立新的 journal，清理不會形成循環。`ApplyPlan` 不公開規劃時的 `LoadedState`，`Executor` 經由 `ApprovedPlan::state_base`（`pub(crate)`，圖中以 `~` 表示）取得。`ApplyOutcome` 的七個值與 exit code 的對應都在 core（§9.7）。`ApplyService` 載入原樣複製的來源時就以 `SourceLoader::load` 計入 `PlanBudget`，`Planner::plan` 從 `used_bytes` 接著逐項累計，超過時停止渲染與讀取。回復本批建立的目錄時，其中有其他程式放入的項目就保留，記為 `RecoveryFailureKind::DirNotEmpty`。
 
 ```mermaid
 classDiagram
