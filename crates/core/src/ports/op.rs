@@ -66,8 +66,9 @@ pub enum FsOp<'a> {
         expect: &'a Observation,
         to: &'a Observation,
     },
-    /// Only for the initialization staging directory; deletes only entries
-    /// in `listing` whose identity still matches.
+    /// Only for the initialization staging directory and rosamta's own
+    /// batch directories under `txn/` (§4.13); deletes only entries in
+    /// `listing` whose identity still matches.
     RemoveTree {
         expect: &'a Observation,
         listing: &'a TreeListing,

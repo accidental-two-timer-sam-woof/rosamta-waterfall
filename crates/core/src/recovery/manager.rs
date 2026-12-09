@@ -1,14 +1,13 @@
-//! Snapshots, rollback order, and stale batch cleanup (SDS §4.13, §6.6).
+//! Snapshots and rollback order (SDS §4.13, §6.6).
 
 use std::time::SystemTime;
 
 use super::{Done, RecoveryReport, SnapshotId};
 use crate::diag::Diagnostics;
-use crate::host::HostContext;
 use crate::journal::TempJournal;
 use crate::layout::{BatchId, Layout};
 use crate::path::HomePath;
-use crate::ports::{BoundFs, FsError, FsLockProbe, FsObserve, Observation, StagedTemp, SyncHook};
+use crate::ports::{BoundFs, FsError, Observation, StagedTemp, SyncHook};
 use crate::state::LoadedState;
 
 pub(super) struct Batch<'a> {
@@ -59,19 +58,4 @@ pub(super) fn rollback(batch: Batch<'_>, diags: &mut Diagnostics) -> RecoveryRep
 
 pub(super) fn finish(batch: Batch<'_>, diags: &mut Diagnostics) {
     batch.journal.finish(diags);
-}
-
-pub(super) fn clean_stale(bound: &BoundFs<'_>, host: &HostContext, diags: &mut Diagnostics) {
-    let _ = (bound, host, diags);
-    todo!("§4.13 RecoveryManager::clean_stale")
-}
-
-pub(super) fn report_stale(
-    fs: &dyn FsObserve,
-    probe: &dyn FsLockProbe,
-    host: &HostContext,
-    diags: &mut Diagnostics,
-) {
-    let _ = (fs, probe, host, diags);
-    todo!("§4.13 RecoveryManager::report_stale")
 }
