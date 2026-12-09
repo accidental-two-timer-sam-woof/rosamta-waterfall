@@ -67,11 +67,16 @@ impl EffectiveConfigBuilder {
     }
 
     /// An output that errors kept out of the manifest, with the platforms
-    /// whose `target` was valid. It is also declared with errors.
-    pub fn broken_target(mut self, name: OutputName, targets: PlatformTargets) -> Self {
-        self.declared_with_errors.insert(name.clone());
-        self.manifest.broken_targets.insert(name, targets);
-        self
+    /// whose `target` was valid. Like `declared_with_errors`, `origin` is
+    /// the file with those errors.
+    pub fn broken_target(
+        mut self,
+        name: OutputName,
+        targets: PlatformTargets,
+        origin: Origin,
+    ) -> Self {
+        self.manifest.broken_targets.insert(name.clone(), targets);
+        self.declared_with_errors(name, origin)
     }
 
     pub fn build(self) -> EffectiveConfig {
@@ -136,11 +141,17 @@ mod tests {
     #[test]
     fn broken_target_keeps_the_target_out_of_the_outputs() {
         let name: OutputName = "app".parse().unwrap();
+        // The loader leaves out outputs with no usable target on any
+        // platform (§4.3). Use a real target once `RawPath::parse` exists.
         let targets = PlatformTargets::default();
         let config = EffectiveConfig::builder()
-            .broken_target(name.clone(), targets.clone())
-            .broken(Origin::Builtin("builtin:test"))
+            .broken_target(
+                name.clone(),
+                targets.clone(),
+                Origin::Builtin("builtin:test"),
+            )
             .build();
+        assert!(!config.is_complete());
         assert!(config.is_declared(&name));
         assert!(config.manifest.get(&name).is_none());
         assert_eq!(config.manifest.outputs().count(), 0);
