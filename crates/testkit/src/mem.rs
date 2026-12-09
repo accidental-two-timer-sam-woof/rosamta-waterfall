@@ -1539,10 +1539,18 @@ impl FsMutate for MemFs {
             None => HOME,
             // A missing parent or ancestor means the temporary file is gone
             // too (§4.10), for example after rollback removed a directory.
-            Some(parent) => match tree.walk_dir(parent) {
-                Ok(dir) => dir,
-                Err(e) if e.kind == FsErrorKind::NotFound => return Ok(()),
-                Err(e) => return Err(e),
+            // An ancestor that exists but is not a directory is not missing:
+            // the OS reports `ENOTDIR`, not `ENOENT`.
+            Some(parent) => match tree.walk_parents(parent)? {
+                Walk::Found { dir, .. } if tree.child(dir, parent.file_name()).is_none() => {
+                    return Ok(());
+                }
+                Walk::Found { .. } => tree.walk_dir(parent)?,
+                Walk::Partial { blocker: None, .. } => return Ok(()),
+                Walk::Partial {
+                    blocker: Some((blocker, kind)),
+                    ..
+                } => return Err(fs_err(FsErrorKind::NotRegular(kind), &blocker)),
             },
         };
         if file_id(dir).persistent() != *dir_id {
