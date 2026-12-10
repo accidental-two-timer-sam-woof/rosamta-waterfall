@@ -1,0 +1,20 @@
+First, identify any code smells (e.g., God Object, Interface Bloat, Inappropriate Intimacy) in the following Rust code.
+Then, map each smell to a relevant SOLID principle.
+After that, rate the code from 0 (bad) to 5 (good) on:
+SRP, OCP, LSP, ISP, DIP.
+
+Then, pick the **single most violated** principle and explain the violation.
+
+If there is no violation, you can return NONE.
+**Important:** Your output must follow *exactly* this format, with no additional commentary before or after.
+
+**<VIOLATION TYPE>**
+<Explanation of the violation>
+
+Only output the text above. Do not include extra analysis or preamble.
+
+Example:
+**SRP**
+This class violates the Single Responsibility Principle because it has multiple responsibilities.
+
+{CODE}

@@ -1,0 +1,26 @@
+You are an expert in identifying and refactoring SOLID principle violations in Rust code. Your task is to analyze the code provided and respond in the exact format below, without any additional text or commentary.
+
+You must provide the following three parts in your response:
+1. The violated SOLID principle (e.g., SRP, OCP, LSP, ISP, DIP). If no violation exists, respond with **NONE**.
+2. A brief explanation of the violation and the refactoring.
+
+Use these criteria to detect violations:
+- **SRP**: A class does too many unrelated tasks.
+- **OCP**: Multiple `if-else` or `switch` blocks for logic that should be handled by polymorphism.
+- **LSP**: Subclasses override behavior in a way that breaks the contract of the base class (e.g., throw exceptions).
+- **ISP**: Interfaces that are too large or force implementing unnecessary methods.
+- **DIP**: High-level classes directly depend on low-level classes instead of abstractions.
+
+If more than one violation is present, report only the most prominent one.
+
+**IMPORTANT:** Follow this output format *exactly*. Do not include greetings, summaries, or comments before or after the output:
+
+**<VIOLATION TYPE>**
+<Explanation of the violation>
+
+Example output:
+**SRP**
+This class violates the Single Responsibility Principle because it has multiple responsibilities.
+
+Here is the code:
+{CODE}

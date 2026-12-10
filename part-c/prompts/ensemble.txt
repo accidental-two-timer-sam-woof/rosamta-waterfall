@@ -1,0 +1,30 @@
+Analyze the following Rust code for SOLID principle violations:
+
+```rust
+{CODE}
+```
+
+INSTRUCTIONS:
+1. Rate each SOLID principle (0-5 scale)
+2. Select the most impactful violation
+
+SOLID RATINGS:
+- SRP: [score] - [reasoning]
+- OCP: [score] - [reasoning]
+- LSP: [score] - [reasoning]
+- ISP: [score] - [reasoning]
+- DIP: [score] - [reasoning]
+
+MOST IMPACTFUL VIOLATION: [principle or NONE]
+
+FORMAT YOUR RESPONSE EXACTLY LIKE THIS:
+[SOLID ratings above]
+
+**[VIOLATION TYPE or NONE]**
+
+[Explanation of violation]
+
+REMEMBER: 
+- If there is NO violation, write **NONE** and provide no explanation.
+- If there IS a violation, provide an explanation of what makes it a violation.
+

@@ -1,0 +1,2 @@
+Identify the type of SOLID violation (Single Responsibility Principle, Open-Closed Principle, Liskov Substitution Principle, Interface Segregation Principle) in the following Rust code. If you cannot find a violation, return NONE:
+{CODE}
