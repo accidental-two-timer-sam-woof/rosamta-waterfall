@@ -45,7 +45,10 @@ pub(super) fn apply_with_layout(
     req: &ApplyRequest,
     diags: &mut Diagnostics,
 ) -> Checked<ApplyReport> {
-    let local = LocalSettings::default();
+    // The layout stays as given; only the tags and layer-4 values that
+    // initialization just merged are read, so the first apply uses them.
+    let loader = ConfigLoader::new(service.fs, service.host);
+    let local = loader.load_local(layout.config(), diags)?;
     apply_inner(service, lock, &local, layout, req, diags)
 }
 
