@@ -257,6 +257,11 @@ impl FsObserve for RecordingFs {
         Ok(true)
     }
 
+    /// Home is the empty path in the fake identity scheme.
+    fn home_id(&self) -> Result<FileId, FsError> {
+        Ok(Self::id_of(""))
+    }
+
     fn list_tree(&self, at: &HomePath) -> Result<TreeListing, FsError> {
         let prefix = format!("{}/", at.as_str());
         let mut entries = BTreeMap::new();

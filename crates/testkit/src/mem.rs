@@ -1275,6 +1275,10 @@ impl FsObserve for MemFs {
         self.tree.borrow().walk_dir(dir).map(|_| true)
     }
 
+    fn home_id(&self) -> Result<FileId, FsError> {
+        Ok(file_id(HOME))
+    }
+
     fn list_tree(&self, at: &HomePath) -> Result<TreeListing, FsError> {
         let tree = self.tree.borrow();
         let root = tree.walk_dir(at)?;
