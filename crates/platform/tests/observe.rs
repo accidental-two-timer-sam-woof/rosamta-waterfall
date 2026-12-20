@@ -1,17 +1,18 @@
-//! Observation through the Unix adapter: walks, kinds, and location keys.
+//! Observation through the platform adapter: walks, kinds, and location keys.
 
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use common::{TempDir, TempHome};
 use rosamta_core::path::HomePath;
 use rosamta_core::ports::{Content, EntryKind, FsErrorKind, FsObserve, Observation, Relation};
-use rosamta_platform::{HomeReason, UnixFs};
+use rosamta_platform::{DefaultFs, HomeReason};
 
 fn path(rel: &str) -> HomePath {
     HomePath::parse(rel).unwrap()
@@ -68,7 +69,10 @@ fn observations_report_kinds_blockers_and_versions() {
     assert_eq!(file.parents, vec![fx.id("dir")]);
     assert_eq!(file.id(), Some(fx.id("dir/file")));
     let version = file.version().unwrap();
+    #[cfg(unix)]
     assert_eq!(version.mode, Some(0o644));
+    #[cfg(windows)]
+    assert_eq!(version.mode, None);
     assert_eq!(
         version.sha256,
         rosamta_core::ports::Sha256::digest(b"content")
@@ -113,6 +117,7 @@ fn observations_report_kinds_blockers_and_versions() {
     assert_eq!(fs.home_id().unwrap().persistent(), fx.home_id(), "home_id");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_fifo_is_observed_without_blocking() {
     let fx = TempHome::new();
@@ -158,6 +163,14 @@ fn location_keys_compare_existing_identities() {
             Relation::Unrelated
         );
     }
+    // Windows directories are case-insensitive by default (§6.8).
+    if cfg!(windows) {
+        assert!(!fs.case_sensitive(&path(".config")).unwrap());
+        assert_eq!(
+            key(".config/New").relation(&key(".config/new")),
+            Relation::Same
+        );
+    }
     assert_eq!(
         fs.case_sensitive(&path(".config/app.conf"))
             .unwrap_err()
@@ -169,14 +182,17 @@ fn location_keys_compare_existing_identities() {
 #[test]
 fn unsafe_homes_are_rejected() {
     let dir = TempDir::new();
-    let reason = |home: &std::path::Path| UnixFs::open(home, 0o022).unwrap_err().reason;
+    let reason = |home: &std::path::Path| DefaultFs::open(home, 0o022).unwrap_err().reason;
 
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o777)).unwrap();
-    assert!(matches!(
-        reason(dir.path()),
-        HomeReason::Rejected(rosamta_core::host::HomeError::WorldWritable)
-    ));
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    #[cfg(unix)]
+    {
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(matches!(
+            reason(dir.path()),
+            HomeReason::Rejected(rosamta_core::host::HomeError::WorldWritable)
+        ));
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
     assert!(matches!(
         reason(&dir.path().join("missing")),
         HomeReason::NotFound
@@ -186,9 +202,11 @@ fn unsafe_homes_are_rejected() {
         reason(&dir.path().join("file")),
         HomeReason::NotDirectory
     ));
-    assert!(matches!(
-        reason(std::path::Path::new("/")),
-        HomeReason::Rejected(_)
-    ));
-    assert!(UnixFs::open(dir.path(), 0o022).is_ok());
+    let root = if cfg!(windows) {
+        std::path::Path::new(r"C:\")
+    } else {
+        std::path::Path::new("/")
+    };
+    assert!(matches!(reason(root), HomeReason::Rejected(_)));
+    assert!(DefaultFs::open(dir.path(), 0o022).is_ok());
 }
