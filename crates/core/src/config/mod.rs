@@ -6,6 +6,8 @@
 
 pub mod builtin;
 mod loader;
+mod module;
+mod parse;
 mod profile;
 pub mod schema;
 #[cfg(any(test, feature = "test-support"))]
