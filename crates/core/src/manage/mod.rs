@@ -1,6 +1,8 @@
 //! Adding, modifying, and forgetting outputs (SDS §4.8, §5.13). Never
 //! touches a target file.
 
+mod io;
+mod names;
 mod service;
 
 use std::path::PathBuf;
