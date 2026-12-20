@@ -31,6 +31,9 @@ pub struct HostContext {
     pub hostname: String,
     /// The home directory as given, before any normalization (§6.1).
     pub home: PathBuf,
+    /// The real path of the home directory, recorded when the executable
+    /// opens it (§6.1). `None` when it is not known or equals `home`.
+    home_real: Option<PathBuf>,
     env: Vec<(OsString, OsString)>,
 }
 
@@ -45,8 +48,22 @@ impl HostContext {
             platform,
             hostname,
             home,
+            home_real: None,
             env: env.into_iter().collect(),
         }
+    }
+
+    /// Records the real path of home (`realpath`, or
+    /// `GetFinalPathNameByHandleW` on Windows). Path expansion accepts
+    /// both spellings of home (§6.1 step 4).
+    pub fn with_home_real(mut self, real: PathBuf) -> Self {
+        self.home_real = Some(real);
+        self
+    }
+
+    /// The real path of home, when it was recorded.
+    pub fn home_real(&self) -> Option<&Path> {
+        self.home_real.as_deref()
     }
 
     /// Looks up an environment variable. On Windows names are compared
