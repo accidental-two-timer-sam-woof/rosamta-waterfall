@@ -4,6 +4,7 @@
 //! and opens each directory with `openat(O_NOFOLLOW | O_DIRECTORY)`, so a
 //! link among the parent directories is never followed (§6.1, ASM-05).
 
+mod lock;
 mod read;
 mod sys;
 
@@ -130,6 +131,37 @@ impl UnixFs {
             }
         }
         Ok(chain)
+    }
+
+    /// Creates the missing directories of `at` with `mode`, never
+    /// following links, and returns `at` itself (§5.1). Existing
+    /// directories keep their permissions.
+    fn make_dirs(&self, at: &HomePath, mode: u32) -> Result<sys::Dir, FsError> {
+        let mut current: Option<sys::Dir> = None;
+        for prefix in at.ancestors_and_self() {
+            let parent = current.as_ref().map_or(self.home(), |dir| dir.fd.as_fd());
+            let name = prefix.file_name();
+            let next = match sys::open_child_dir(parent, name, &prefix, at)? {
+                Child::Dir(dir) => dir,
+                Child::NotDir(_) => {
+                    return Err(FsError::new(FsErrorKind::AlreadyExists, prefix.clone()));
+                }
+                Child::Missing => {
+                    match rustix::fs::mkdirat(parent, name, sys::mode(mode)) {
+                        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                        Err(e) => return Err(sys::os_error(e, &prefix)),
+                    }
+                    match sys::open_child_dir(parent, name, &prefix, at)? {
+                        Child::Dir(dir) => dir,
+                        _ => {
+                            return Err(FsError::new(FsErrorKind::AlreadyExists, prefix.clone()));
+                        }
+                    }
+                }
+            };
+            current = Some(next);
+        }
+        current.ok_or_else(|| FsError::new(FsErrorKind::NotFound, at.clone()))
     }
 }
 
