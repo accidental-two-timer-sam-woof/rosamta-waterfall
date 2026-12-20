@@ -2,7 +2,11 @@
 //! this module.
 
 mod engine;
+mod functions;
+mod hint;
 mod loader;
+mod meta;
+mod scan;
 #[cfg(any(test, feature = "test-support"))]
 mod testing;
 
