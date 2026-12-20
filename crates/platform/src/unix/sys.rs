@@ -131,6 +131,10 @@ fn to_time(secs: i64, nanos: i64) -> SystemTime {
     }
 }
 
+pub(super) fn mode(bits: u32) -> Mode {
+    Mode::from_raw_mode(bits as rustix::fs::RawMode)
+}
+
 /// `fstatat(dir, name, AT_SYMLINK_NOFOLLOW)`; `None` when it is missing.
 pub(super) fn lstat_at(dir: BorrowedFd<'_>, name: &str) -> Result<Option<Stat>, Errno> {
     match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
