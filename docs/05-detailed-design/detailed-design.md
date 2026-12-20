@@ -234,7 +234,7 @@ core 的 module 分成四層。依賴只能指向較低的層，或下表「可�
 | `rosamta-platform` | `git` | `GitClient` 的實作，以 `std::process` 執行系統上的 `git`（§2.1） |
 | `rosamta` | `main`、`cli`、`args`、`run`、`output`、`term` | 子指令、參數與輸出格式（§9.10） |
 
-`unix` 與 `windows` 以 `#[cfg]` 選擇，對外只提供靜態工廠 `rosamta_platform::default_fs()`，回傳同時實作四個 trait 的平台型別。platform 不建立 `WriteLock`：它只實作 `FsLockAcquire::lock_exclusive`，回傳持有鎖定的 guard，`WriteLock` 由 core 的 `WriteLock::acquire` 建立（§4.10）。
+`unix` 與 `windows` 以 `#[cfg]` 選擇，對外只提供靜態工廠 `rosamta_platform::default_fs(home, umask)`，回傳同時實作四個 trait 的平台型別。home 與 umask 由執行檔在啟動時取得後傳入：工廠要開啟並持有 home（§6.1），umask 只能在還沒有其他執行緒時讀取一次（§6.4）。platform 不建立 `WriteLock`：它只實作 `FsLockAcquire::lock_exclusive`，回傳持有鎖定的 guard，`WriteLock` 由 core 的 `WriteLock::acquire` 建立（§4.10）。
 
 ### 3.4 實作對照
 
@@ -374,11 +374,15 @@ pub struct HostContext {
     pub platform: Platform,
     pub hostname: String,          // IF-011
     pub home: std::path::PathBuf,  // home 的原值（§6.1）
+    home_real: Option<PathBuf>,    // home 的實際路徑（§6.1）
     env: Env,
 }
 impl HostContext {
     pub fn new(platform: Platform, hostname: String, home: PathBuf,
                env: impl IntoIterator<Item = (OsString, OsString)>) -> Self;
+    /// platform 開啟 home 後記下實際路徑；路徑轉換時原值與實際路徑都算在 home 內（§6.1 第 4 步）。
+    pub fn with_home_real(self, real: PathBuf) -> Self;
+    pub fn home_real(&self) -> Option<&Path>;
     /// Windows 上不分大小寫比對名稱，與作業系統相同。
     pub fn env(&self, name: &str) -> Option<&OsStr>;
 }
@@ -3162,7 +3166,7 @@ IF-001 的每項操作是 `rosamta` 的一個子指令。預覽、摘要與套�
 ### 9.3 執行檔的流程
 
 1. 解析參數。`help`、`--help`、`--version` 與 `schema` 到此輸出並結束，不收集主機資訊，不讀取任何檔案（IF-002）。
-2. 以 platform 收集 `HostContext`，以 `rosamta_platform::default_fs()` 建立檔案系統的實作，並建立 `GitClient`；`SyncHook` 使用 `NoSync`。
+2. 讀取 umask（§6.4），以 platform 收集 `HostContext`，以 `rosamta_platform::default_fs(home, umask)` 建立檔案系統的實作，並建立 `GitClient`；`SyncHook` 使用 `NoSync`。
 3. 會寫入的子指令（`init`、`apply`、`add`、`modify`、`forget`）依序呼叫 `Layout::state_dir`、`WriteLock::acquire`、`WriteLock::bind` 與 `TempJournal::clean_stale`。其他子指令只把實作當作 `FsObserve` 與 `FsLockProbe` 傳給 `report_stale`。
 4. 呼叫 core：
    - `diff`、`status`、`apply`：`ApplyRequest` 的 `started_at` 是執行檔取得的目前時間，core 不讀取時間（§8.1）。
@@ -3401,7 +3405,7 @@ JSON 的型別定義在執行檔的 `output::json`（§9.10），由 core 的型
 | Decorator | testkit 的 `FaultFs` 包裝任一檔案系統實作，把符合條件的呼叫改成失敗；`RecordingFs` 記錄每次呼叫（§8.3） | 測試要在指定的操作注入失敗，而不修改 platform 的實作。包裝後仍實作同樣的 trait，並轉交被包裝者的 `InstanceToken`，能通過 `WriteLock::bind`，core 不知道差別 | 在 platform 的實作中加入測試用的分支，發佈的程式就不是測試的程式（§8.2） |
 | Test Seam（測試接縫） | `SyncHook`：core 在同步點呼叫 `reach`，傳入目前的位置；正式執行傳入什麼都不做的 `NoSync`（§8.2） | 測試要在 core 執行到某一步時改動檔案系統，而 core 不能知道測試的存在 | 以 feature 開關在 core 中加入測試程式碼，或以時間等待碰運氣，結果無法重現 |
 | Facade | `ApplyService` 對執行檔只提供 `preview` 與 `apply`；`InitializationService` 只提供 `initialize`（§4.15、§4.16） | 預覽與套用要以相同的順序呼叫載入、解析、預檢與規劃，FR-PLN-006 才成立；初始化要重用同一個套用流程（FR-INI-011） | 每個子指令各自排列步驟，順序不一致時預覽與套用的結果不同 |
-| Factory（靜態工廠方法） | platform 對外只提供 `default_fs()`，回傳實作四個 trait 的型別，依 `#[cfg]` 選擇 `unix` 或 `windows`（§3.3） | 執行檔與 testkit 不必知道具體的型別，也不必寫 `#[cfg]` | 平台的選擇散在每個建立檔案系統實作的地方 |
+| Factory（靜態工廠方法） | platform 對外只提供 `default_fs(home, umask)`，回傳實作四個 trait 的型別，依 `#[cfg]` 選擇 `unix` 或 `windows`（§3.3） | 執行檔與 testkit 不必知道具體的型別，也不必寫 `#[cfg]` | 平台的選擇散在每個建立檔案系統實作的地方 |
 | Command（GoF） | `FsOp` 以資料表示一個操作，交給 `FsMutate::prepare`；`Done` 記下已生效的操作與回復它需要的資料，`RecoveryManager` 依相反順序回復（§4.10、§4.13） | 回復必須知道本批做過哪些操作，以及每個操作要怎麼撤銷（§6.6 的回復表） | 回復要從計畫重新推算做過什麼，失敗發生在操作中途時無法確定 |
 
 `SyncHook` 原本列為只有一個觀察者的 Observer。Observer 讓多個觀察者訂閱狀態的變化；`SyncHook` 沒有訂閱，也只有一個呼叫對象，用途是讓測試插入，所以改稱 Test Seam。Test Seam 與 Command 都不在 Valente Ch.6 介紹的模式中，Command 的名稱取自 GoF。回復快照的角色接近 Memento：`RecoveryManager` 保存操作前的內容，但不讓其他類別讀取。
