@@ -6,10 +6,58 @@ use std::ops::Range;
 use toml_edit::{Document, Item, TableLike, Value};
 
 use super::{Assignment, RawValue};
-use crate::diag::{Checked, Diagnostic, Diagnostics, Located, Origin, SourceLocation, codes};
+use crate::diag::{
+    Checked, Diagnostic, Diagnostics, Located, Origin, Reported, SourceLocation, codes,
+};
 use crate::name::{FieldName, FieldRef, ModuleName};
+use crate::ports::FsError;
 
 const BOM: char = '\u{feff}';
+
+/// Maximum size of any configuration file (4 MiB, SDS §4.10).
+pub(super) const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Decodes raw file bytes as UTF-8, reporting `config.not-utf8` with the
+/// 1-based line and Unicode column of the first invalid byte (§5.3).
+pub(super) fn decode_utf8(
+    bytes: &[u8],
+    origin: &Origin,
+    diags: &mut Diagnostics,
+) -> Checked<String> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Ok(text.to_owned()),
+        Err(err) => {
+            let valid = &bytes[..err.valid_up_to()];
+            let valid_str = std::str::from_utf8(valid).unwrap_or("");
+            let without_bom = valid_str.strip_prefix(BOM).unwrap_or(valid_str);
+            let line = without_bom.bytes().filter(|&b| b == b'\n').count() + 1;
+            let last_line = without_bom.rsplit('\n').next().unwrap_or(without_bom);
+            let column = last_line.chars().count() + 1;
+            let at = SourceLocation::at(
+                origin.clone(),
+                u32::try_from(line).unwrap_or(u32::MAX),
+                u32::try_from(column).unwrap_or(u32::MAX),
+            );
+            Err(diags.error(
+                Diagnostic::new(codes::CONFIG_NOT_UTF8, "file is not valid UTF-8")
+                    .with_primary(at)
+                    .with_hint("save the file encoded as UTF-8"),
+            ))
+        }
+    }
+}
+
+/// Reports a filesystem read failure as `config.read-failed`.
+pub(super) fn report_read_failed(
+    err: &FsError,
+    origin: &Origin,
+    diags: &mut Diagnostics,
+) -> Reported {
+    diags.error(
+        Diagnostic::new(codes::CONFIG_READ_FAILED, err.to_string())
+            .with_primary(SourceLocation::new(origin.clone())),
+    )
+}
 
 /// Strips a leading UTF-8 BOM and converts CRLF to LF so line numbers match
 /// the original file while multiline string values are identical across
@@ -176,37 +224,44 @@ fn value_to_raw(value: &Value, origin: &Origin, index: &LineIndex) -> Located<Ra
 }
 
 /// Parses a `[values]` table (`<module>.<field> = <value>`) into
-/// [`Assignment`]s. Returns `(assignments, had_error)`.
+/// [`Assignment`]s. Returns `(assignments, first_error)`.
 pub(super) fn parse_values_table(
     table: &dyn TableLike,
     origin: &Origin,
     index: &LineIndex,
     diags: &mut Diagnostics,
-) -> (Vec<Assignment>, bool) {
+) -> (Vec<Assignment>, Option<Reported>) {
     let mut out = Vec::new();
-    let mut had_error = false;
+    let mut first_err: Option<Reported> = None;
+    let mut note = |r: Reported| {
+        if first_err.is_none() {
+            first_err = Some(r);
+        }
+    };
     for (mod_name_str, mod_item) in table.iter() {
         let mod_key_at = index.span_loc(origin, table.key(mod_name_str).and_then(|k| k.span()));
         let module: ModuleName = match mod_name_str.parse() {
             Ok(name) => name,
             Err(err) => {
-                diags.error(
-                    Diagnostic::new(codes::CONFIG_INVALID_VALUE, err.to_string())
-                        .with_primary(mod_key_at),
+                note(
+                    diags.error(
+                        Diagnostic::new(codes::CONFIG_INVALID_VALUE, err.to_string())
+                            .with_primary(mod_key_at),
+                    ),
                 );
-                had_error = true;
                 continue;
             }
         };
         let Some(mod_table) = mod_item.as_table_like() else {
-            diags.error(
-                Diagnostic::new(
-                    codes::CONFIG_INVALID_VALUE,
-                    format!("values.{module} must be a table of field assignments"),
-                )
-                .with_primary(index.span_loc(origin, mod_item.span())),
+            note(
+                diags.error(
+                    Diagnostic::new(
+                        codes::CONFIG_INVALID_VALUE,
+                        format!("values.{module} must be a table of field assignments"),
+                    )
+                    .with_primary(index.span_loc(origin, mod_item.span())),
+                ),
             );
-            had_error = true;
             continue;
         };
         for (field_name_str, field_item) in mod_table.iter() {
@@ -215,11 +270,12 @@ pub(super) fn parse_values_table(
             let field: FieldName = match field_name_str.parse() {
                 Ok(name) => name,
                 Err(err) => {
-                    diags.error(
-                        Diagnostic::new(codes::CONFIG_INVALID_VALUE, err.to_string())
-                            .with_primary(key_at),
+                    note(
+                        diags.error(
+                            Diagnostic::new(codes::CONFIG_INVALID_VALUE, err.to_string())
+                                .with_primary(key_at),
+                        ),
                     );
-                    had_error = true;
                     continue;
                 }
             };
@@ -235,7 +291,7 @@ pub(super) fn parse_values_table(
             }
         }
     }
-    (out, had_error)
+    (out, first_err)
 }
 
 /// Reports `config.unknown-key` listing the keys allowed at this position

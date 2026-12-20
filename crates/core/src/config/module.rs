@@ -114,7 +114,7 @@ pub(super) fn parse_module_file(
                     continue;
                 };
                 let (vals, val_err) = parse_values_table(table, origin, &parsed.index, diags);
-                if val_err {
+                if val_err.is_some() {
                     had_error = true;
                 }
                 assignments.extend(vals);
