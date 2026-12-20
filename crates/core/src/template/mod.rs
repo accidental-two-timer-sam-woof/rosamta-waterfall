@@ -1,6 +1,8 @@
 //! Templates and verbatim sources (SDS §4.5). MiniJinja appears only in
 //! this module.
 
+#[cfg(test)]
+mod builtin_tests;
 mod engine;
 mod functions;
 mod hint;
