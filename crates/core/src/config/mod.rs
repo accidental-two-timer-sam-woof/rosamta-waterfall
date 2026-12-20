@@ -7,10 +7,12 @@
 pub mod builtin;
 mod dup_scan;
 mod loader;
+mod local;
 mod manifest;
 mod module;
 mod parse;
 mod profile;
+mod profile_loader;
 pub mod schema;
 #[cfg(any(test, feature = "test-support"))]
 mod testing;

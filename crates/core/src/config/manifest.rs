@@ -22,7 +22,6 @@ use crate::name::{OutputName, Permissions};
 use crate::path::{RawPath, SourceRelPath};
 
 /// Result of parsing `manifest.toml` merged with built-in outputs.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct ParsedManifest {
     pub(super) manifest: Manifest,
     pub(super) declared_with_errors: BTreeSet<OutputName>,
@@ -96,7 +95,6 @@ pub(super) fn parse_manifest(
 /// On a TOML parse error, runs the FR-MAN-004 supplementary duplicate-output
 /// scan before falling back to `toml_edit`'s diagnostic, and returns an empty
 /// manifest (with `had_error = true`).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn parse_manifest_full(
     text: &str,
     origin: &Origin,
