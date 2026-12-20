@@ -467,10 +467,10 @@ background = "#00ff00"
 }
 
 #[test]
-fn apply_with_layout_uses_given_layout_without_rereading_local_settings() {
+fn apply_with_layout_keeps_given_layout_and_uses_local_tags_and_values() {
     let fs = MemFs::new();
-    // Put a local.toml that sets a tag and overrides theme.background,
-    // and points `source` somewhere else.
+    // local.toml as initialization leaves it: a tag, a layer-4 value, and a
+    // `source` that must not replace the layout passed in.
     fs.write_file(
         &format!("{CONFIG_DIR}/local.toml"),
         br##"
@@ -482,7 +482,6 @@ background = "#ff0000"
 "##,
     );
 
-    // Put the real source at a custom layout directory.
     let custom_source = "custom-dots";
     fs.write_file(
         &format!("{custom_source}/manifest.toml"),
@@ -490,6 +489,10 @@ background = "#ff0000"
 [outputs.app]
 template = "templates/app.conf.j2"
 target.linux = "~/.config/app/config.conf"
+
+[outputs.work-only]
+copy = "files/work.txt"
+target.linux = "~/.config/app/work.txt"
 "#,
     );
     fs.write_file(
@@ -500,12 +503,17 @@ enable = ["app"]
 
 [rules.values.theme]
 background = "#123456"
+
+[[rules]]
+tags = ["work"]
+enable = ["work-only"]
 "##,
     );
     fs.write_file(
         &format!("{custom_source}/templates/app.conf.j2"),
         b"bg={{ theme.background }}\n",
     );
+    fs.write_file(&format!("{custom_source}/files/work.txt"), b"work\n");
 
     let host = host();
     let mut diags = Diagnostics::new();
@@ -523,10 +531,15 @@ background = "#123456"
         .unwrap();
     assert!(!diags.has_errors(), "{diags:?}");
     assert_eq!(report.outcome(), ApplyOutcome::Completed);
-    // Uses profile's #123456 from custom_source, not local.toml's #ff0000.
+    // Layer 4 from local.toml beats the profile value.
     assert_eq!(
         fs.read(".config/app/config.conf").as_deref(),
-        Some(b"bg=#123456\n".as_slice())
+        Some(b"bg=#ff0000\n".as_slice())
+    );
+    // The tag from local.toml enables the work-only output.
+    assert_eq!(
+        fs.read(".config/app/work.txt").as_deref(),
+        Some(b"work\n".as_slice())
     );
 }
 
