@@ -1,0 +1,25 @@
+{
+  "command": "query refs",
+  "exit_code": 1,
+  "json_version": 1,
+  "result": {
+    "outputs": [
+      {
+        "enabled": true,
+        "name": "gitconfig",
+        "target": {
+          "path": "/home/u/.gitconfig"
+        }
+      }
+    ],
+    "undetermined": [
+      {
+        "enabled": false,
+        "name": "nvim",
+        "target": {
+          "path": "/home/u/.config/nvim/init.lua"
+        }
+      }
+    ]
+  }
+}

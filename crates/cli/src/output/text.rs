@@ -223,7 +223,7 @@ fn color_diff(text: &str, palette: Palette) -> String {
 }
 
 fn apply_text(view: ApplyView<'_>) -> String {
-    let ApplyView::Report(report) = view else {
+    let ApplyView::Report(report, _) = view else {
         // The diagnostics explain why nothing was applied.
         return String::new();
     };
@@ -702,7 +702,7 @@ update  ~/.zshrc                  zshrc       retain: unmanaged (symlink)
     fn apply_lists_results_and_counts() {
         let report = fixtures::partial_report();
         assert_eq!(
-            text(&Payload::Apply(ApplyView::Report(&report))),
+            text(&Payload::Apply(ApplyView::Report(&report, rosamta_core::apply::ApplyOutcome::Partial))),
             "\
 done      delete  ~/.config/old/rc          old-rc
 done      create  ~/.config/ghostty/config  ghostty
@@ -837,7 +837,10 @@ gitconfig
         let report = fixtures::partial_report();
         let out = text(&Payload::Init {
             result: &init,
-            apply: Some(ApplyView::Report(&report)),
+            apply: Some(ApplyView::Report(
+                &report,
+                rosamta_core::apply::ApplyOutcome::Partial,
+            )),
         });
         assert!(out.starts_with(
             "~/.local/share/rosamta  created\n  created  ~/.config/rosamta/local.toml\n\ndone "

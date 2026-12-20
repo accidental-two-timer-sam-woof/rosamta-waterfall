@@ -1,0 +1,27 @@
+{
+  "command": "query output",
+  "exit_code": 0,
+  "json_version": 1,
+  "result": {
+    "outputs": [
+      {
+        "enabled": true,
+        "name": "gitconfig",
+        "references": {
+          "fields": [
+            "git.email"
+          ],
+          "modules": [
+            "theme"
+          ]
+        },
+        "source": {
+          "template": "/home/u/.local/share/rosamta/templates/gitconfig.j2"
+        },
+        "target": {
+          "path": "/home/u/.gitconfig"
+        }
+      }
+    ]
+  }
+}

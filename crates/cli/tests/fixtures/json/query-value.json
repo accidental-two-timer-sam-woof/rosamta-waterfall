@@ -1,0 +1,54 @@
+{
+  "command": "query value",
+  "exit_code": 0,
+  "json_version": 1,
+  "result": {
+    "declared_at": {
+      "column": 1,
+      "line": 2,
+      "name": null,
+      "origin": "source",
+      "path": "/home/u/.local/share/rosamta/modules/git.toml"
+    },
+    "field": "git.email",
+    "overridden": [
+      {
+        "layer": "profile",
+        "location": {
+          "column": 9,
+          "line": 7,
+          "name": null,
+          "origin": "source",
+          "path": "/home/u/.local/share/rosamta/profile.toml"
+        },
+        "rule": {
+          "declared_at": {
+            "column": 1,
+            "line": 5,
+            "name": null,
+            "origin": "source",
+            "path": "/home/u/.local/share/rosamta/profile.toml"
+          },
+          "id": "work"
+        }
+      }
+    ],
+    "source": {
+      "layer": "local",
+      "location": {
+        "column": 9,
+        "line": 4,
+        "name": null,
+        "origin": "home",
+        "path": "/home/u/.config/rosamta/local.toml"
+      },
+      "rule": null
+    },
+    "value": [
+      "me@example.com",
+      {
+        "work": "me@work.example"
+      }
+    ]
+  }
+}

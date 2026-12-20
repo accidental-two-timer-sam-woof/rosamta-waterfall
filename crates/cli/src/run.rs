@@ -260,7 +260,7 @@ fn apply(env: &Env, emitter: &Emitter, choices: &ChoicesArgs, mut diags: Diagnos
         report_diagnostics(report, &mut diags);
     }
     let view = match &report {
-        Ok(report) => ApplyView::Report(report),
+        Ok(report) => ApplyView::report(report),
         Err(_) => ApplyView::Rejected(ApplyOutcome::rejected(&diags)),
     };
     let code = view.outcome().exit_code();
@@ -340,7 +340,7 @@ fn init(env: &Env, emitter: &Emitter, args: InitArgs, mut diags: Diagnostics) ->
         report_diagnostics(report, &mut diags);
     }
     let view = match &result.apply {
-        Some(report) => Some(ApplyView::Report(report)),
+        Some(report) => Some(ApplyView::report(report)),
         // The first apply returned `Err`; its errors are in `diags`.
         None if req.apply.is_some() => Some(ApplyView::Rejected(ApplyOutcome::rejected(&diags))),
         None => None,

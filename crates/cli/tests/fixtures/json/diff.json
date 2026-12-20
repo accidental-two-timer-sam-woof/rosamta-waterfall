@@ -1,0 +1,98 @@
+{
+  "command": "diff",
+  "exit_code": 0,
+  "json_version": 1,
+  "result": {
+    "blocked": true,
+    "items": [
+      {
+        "action": "delete",
+        "binary": false,
+        "diff": "--- a/.config/old/rc\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n",
+        "diff_skipped": null,
+        "disposition": "proceed",
+        "drift": false,
+        "entry_kind": null,
+        "mode": null,
+        "origin": "cleanup",
+        "output": "old-rc",
+        "reason": null,
+        "target": "/home/u/.config/old/rc"
+      },
+      {
+        "action": "create",
+        "binary": false,
+        "diff": "--- /dev/null\n+++ b/.config/ghostty/config\n@@ -0,0 +1,2 @@\n+background = #1a1b26\n+foreground = #c0caf5\n",
+        "diff_skipped": null,
+        "disposition": "proceed",
+        "drift": false,
+        "entry_kind": null,
+        "mode": null,
+        "origin": "enabled",
+        "output": "ghostty",
+        "reason": null,
+        "target": "/home/u/.config/ghostty/config"
+      },
+      {
+        "action": "update",
+        "binary": false,
+        "diff": "--- a/.gitconfig\n+++ b/.gitconfig\n@@ -1 +1,2 @@\n [user]\n+name = u\n",
+        "diff_skipped": null,
+        "disposition": "retain",
+        "drift": true,
+        "entry_kind": null,
+        "mode": null,
+        "origin": "enabled",
+        "output": "gitconfig",
+        "reason": "drift-conflict",
+        "target": "/home/u/.gitconfig"
+      },
+      {
+        "action": "unchanged",
+        "binary": false,
+        "diff": null,
+        "diff_skipped": null,
+        "disposition": "proceed",
+        "drift": false,
+        "entry_kind": null,
+        "mode": null,
+        "origin": "enabled",
+        "output": "nvim",
+        "reason": null,
+        "target": "/home/u/.config/nvim/init.lua"
+      },
+      {
+        "action": "update",
+        "binary": false,
+        "diff": null,
+        "diff_skipped": null,
+        "disposition": "proceed",
+        "drift": false,
+        "entry_kind": null,
+        "mode": {
+          "from": "0644",
+          "to": "0600"
+        },
+        "origin": "enabled",
+        "output": "ssh-config",
+        "reason": null,
+        "target": "/home/u/.ssh/config"
+      },
+      {
+        "action": "update",
+        "binary": false,
+        "diff": "--- /dev/null\n+++ b/.zshrc\n@@ -0,0 +1 @@\n+export A=1\n",
+        "diff_skipped": null,
+        "disposition": "retain",
+        "drift": false,
+        "entry_kind": "symlink",
+        "mode": null,
+        "origin": "enabled",
+        "output": "zshrc",
+        "reason": "unmanaged",
+        "target": "/home/u/.zshrc"
+      }
+    ],
+    "strict": true
+  }
+}
