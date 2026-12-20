@@ -2,6 +2,8 @@
 
 mod executor;
 mod outcome;
+#[cfg(any(test, feature = "test-support"))]
+mod testing;
 
 use std::time::SystemTime;
 
