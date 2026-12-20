@@ -98,9 +98,13 @@ impl Paths {
 
     /// An absolute path with the platform separators.
     pub(crate) fn absolute(&self, path: &HomePath) -> String {
+        self.absolute_path(path).to_string_lossy().into_owned()
+    }
+
+    pub(crate) fn absolute_path(&self, path: &HomePath) -> PathBuf {
         let mut out = self.home.clone();
         out.extend(path.components());
-        out.to_string_lossy().into_owned()
+        out
     }
 
     /// A file in the source directory, when the directory is known.

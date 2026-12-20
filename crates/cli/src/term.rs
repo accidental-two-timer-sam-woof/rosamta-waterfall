@@ -21,6 +21,7 @@ const GREEN: &str = "\x1b[32m";
 
 impl Palette {
     /// No color.
+    #[cfg(test)]
     pub(crate) const PLAIN: Self = Self { enabled: false };
 
     #[cfg(test)]
