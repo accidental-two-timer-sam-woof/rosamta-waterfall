@@ -2,6 +2,9 @@
 //! and never decides the exit code.
 
 mod checker;
+mod hint;
+#[cfg(test)]
+mod tests;
 
 use std::collections::BTreeMap;
 
