@@ -12,6 +12,9 @@ use rosamta_platform::UnixFs;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+/// The umask the fixtures pass to the adapter.
+pub const UMASK: u32 = 0o022;
+
 /// A fresh `0700` directory under the system temporary directory, removed
 /// on drop.
 pub struct TempDir(PathBuf);
@@ -45,8 +48,12 @@ pub struct TempHome {
 
 impl TempHome {
     pub fn new() -> Self {
+        Self::with_umask(UMASK)
+    }
+
+    pub fn with_umask(umask: u32) -> Self {
         let dir = TempDir::new();
-        let fs = UnixFs::open(dir.path()).unwrap();
+        let fs = UnixFs::open(dir.path(), umask).unwrap();
         Self { fs, dir }
     }
 
