@@ -412,7 +412,10 @@ fn shell_outputs_quote_values() {
         render(BuiltinTemplate::Powershell, &v),
         "[Environment]::SetEnvironmentVariable('EDITOR', 'nvim', 'Process')\n\
          [Environment]::SetEnvironmentVariable('PAGER', 'less -R ''x''', 'Process')\n\
-         Set-Alias -Name 'g' -Value 'git'\nSet-Alias -Name 'll' -Value 'ls -l'\n\
+         Remove-Item -LiteralPath 'Alias:g' -Force -ErrorAction SilentlyContinue\n\
+         Set-Item -LiteralPath 'Function:g' -Value ([scriptblock]::Create('git @args'))\n\
+         Remove-Item -LiteralPath 'Alias:ll' -Force -ErrorAction SilentlyContinue\n\
+         Set-Item -LiteralPath 'Function:ll' -Value ([scriptblock]::Create('ls -l @args'))\n\
          $env:PATH = '/opt/bin;/usr/local/go/bin' + ';' + $env:PATH\n"
     );
 }
