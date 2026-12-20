@@ -1,6 +1,7 @@
 //! Read-only queries (SDS §4.9). Holds only `FsObserve`, so it cannot write
 //! or lock (FR-QRY-006).
 
+mod hint;
 mod service;
 
 use std::path::PathBuf;
