@@ -60,15 +60,19 @@ pub(crate) enum Payload<'a> {
 /// (§9.6: `apply` always has an `outcome`).
 #[derive(Clone, Copy)]
 pub(crate) enum ApplyView<'a> {
-    Report(&'a ApplyReport),
+    /// A report with its `outcome()`, computed once.
+    Report(&'a ApplyReport, ApplyOutcome),
     Rejected(ApplyOutcome),
 }
 
-impl ApplyView<'_> {
+impl<'a> ApplyView<'a> {
+    pub(crate) fn report(report: &'a ApplyReport) -> Self {
+        Self::Report(report, report.outcome())
+    }
+
     pub(crate) fn outcome(self) -> ApplyOutcome {
         match self {
-            Self::Report(report) => report.outcome(),
-            Self::Rejected(outcome) => outcome,
+            Self::Report(_, outcome) | Self::Rejected(outcome) => outcome,
         }
     }
 }

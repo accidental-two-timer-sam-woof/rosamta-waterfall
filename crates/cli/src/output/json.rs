@@ -293,7 +293,7 @@ struct RecoveryFailureJson {
 
 fn apply(view: ApplyView<'_>, paths: &Paths) -> ApplyJson {
     let outcome = view.outcome().as_json_tag();
-    let ApplyView::Report(report) = view else {
+    let ApplyView::Report(report, _) = view else {
         return ApplyJson {
             batch: None,
             outcome,
@@ -752,5 +752,235 @@ fn location(at: &SourceLocation, paths: &Paths) -> LocationJson {
         name,
         line: at.line,
         column: at.column,
+    }
+}
+
+/// Snapshots of every result kind, kept as the MNT-003 baseline (§9.6).
+/// Set `ROSAMTA_BLESS=1` to rewrite them after an intended change; any
+/// other change to a key or an enum string is a compatibility break.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::path::PathBuf;
+
+    use rosamta_core::apply::ApplyOutcome;
+
+    use super::*;
+    use crate::output::fixtures;
+
+    fn fixture_path(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/json")
+            .join(format!("{name}.json"))
+    }
+
+    /// Writes paths as on Linux, so one snapshot serves every platform.
+    fn normalize(value: &mut Value, home: &str) {
+        match value {
+            Value::String(s) => {
+                if let Some(rest) = s.strip_prefix(home) {
+                    *s = format!("/home/u{}", rest.replace('\\', "/"));
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| normalize(v, home)),
+            Value::Object(map) => map.values_mut().for_each(|v| normalize(v, home)),
+            _ => {}
+        }
+    }
+
+    fn check(name: &str, json: &str) {
+        let mut actual: Value = serde_json::from_str(json).unwrap();
+        normalize(&mut actual, &fixtures::home().to_string_lossy());
+        check_keys(&actual);
+        let path = fixture_path(name);
+        if std::env::var_os("ROSAMTA_BLESS").is_some() {
+            let mut text = serde_json::to_string_pretty(&actual).unwrap();
+            text.push('\n');
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            return;
+        }
+        let expected: Value = serde_json::from_str(
+            &std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("{}: {e}; run with ROSAMTA_BLESS=1", path.display())),
+        )
+        .unwrap();
+        assert_eq!(actual, expected, "{name} differs from {}", path.display());
+    }
+
+    /// Keys are snake_case.
+    fn check_keys(value: &Value) {
+        match value {
+            Value::Array(items) => items.iter().for_each(check_keys),
+            Value::Object(map) => {
+                for (key, v) in map {
+                    assert!(
+                        key.chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+                        "{key}"
+                    );
+                    check_keys(v);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn doc(command: &str, exit_code: u8, payload: &Payload<'_>) -> String {
+        let out = document(
+            command,
+            exit_code,
+            Some(result(payload, &fixtures::paths())),
+        );
+        assert!(out.ends_with("}\n"));
+        out
+    }
+
+    #[test]
+    fn plan_snapshots() {
+        let plan = fixtures::plan(true);
+        let diff = Payload::Plan {
+            plan: &plan,
+            strict: true,
+            diff: true,
+        };
+        check("diff", &doc("diff", 0, &diff));
+        let plan = fixtures::plan(false);
+        let status = Payload::Plan {
+            plan: &plan,
+            strict: false,
+            diff: false,
+        };
+        check("status", &doc("status", 0, &status));
+    }
+
+    #[test]
+    fn apply_snapshots() {
+        let report = fixtures::partial_report();
+        check(
+            "apply-partial",
+            &doc(
+                "apply",
+                2,
+                &Payload::Apply(ApplyView::Report(&report, ApplyOutcome::Partial)),
+            ),
+        );
+        let report = fixtures::failed_report(false);
+        check(
+            "apply-rollback-failed",
+            &doc(
+                "apply",
+                1,
+                &Payload::Apply(ApplyView::Report(&report, ApplyOutcome::RollbackFailed)),
+            ),
+        );
+        let rejected = ApplyView::Rejected(ApplyOutcome::StrictBlocked);
+        check(
+            "apply-strict-blocked",
+            &doc("apply", 1, &Payload::Apply(rejected)),
+        );
+    }
+
+    #[test]
+    fn query_and_list_snapshots() {
+        let listings = fixtures::listings();
+        check("list", &doc("list", 0, &Payload::List(&listings)));
+        let found = fixtures::find_result();
+        check("query-refs", &doc("query refs", 1, &Payload::Refs(&found)));
+        let descriptions = fixtures::descriptions();
+        check(
+            "query-output",
+            &doc("query output", 0, &Payload::Outputs(&descriptions)),
+        );
+        let value = fixtures::value();
+        check(
+            "query-value",
+            &doc("query value", 0, &Payload::Value(&value)),
+        );
+    }
+
+    #[test]
+    fn manage_and_init_snapshots() {
+        let op = fixtures::operation();
+        check("add", &doc("add", 0, &Payload::Operation(&op)));
+        let init = fixtures::init_result();
+        let report = init.apply.clone().unwrap();
+        check(
+            "init",
+            &doc(
+                "init",
+                2,
+                &Payload::Init {
+                    result: &init,
+                    apply: Some(ApplyView::Report(&report, ApplyOutcome::Partial)),
+                },
+            ),
+        );
+    }
+
+    #[test]
+    fn documents_without_a_result_keep_the_result_key() {
+        let mut diags = rosamta_core::diag::Diagnostics::new();
+        diags.error(fixtures::collision());
+        check("no-result", &document("diff", 1, None));
+        let line = diagnostic(diags.iter().next().unwrap(), &fixtures::paths());
+        assert!(!line.contains('\n'));
+        check("diagnostic", &line);
+    }
+
+    #[test]
+    fn schema_results_have_the_documented_keys() {
+        fn keys(v: &Value) -> Vec<&str> {
+            let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            keys
+        }
+        let paths = fixtures::paths();
+        let doc: Value = serde_json::from_str(&document(
+            "schema",
+            0,
+            Some(result(&Payload::Schema(FileKind::Manifest), &paths)),
+        ))
+        .unwrap();
+        let result = &doc["result"];
+        assert_eq!(keys(result), ["example", "keys", "kind"]);
+        assert_eq!(result["kind"], "manifest");
+        assert_eq!(
+            keys(&result["keys"][0]),
+            ["default", "description", "key", "required", "type"]
+        );
+
+        let decl = rosamta_core::config::builtin::modules()
+            .iter()
+            .next()
+            .unwrap();
+        let doc: Value = serde_json::from_str(&document(
+            "schema",
+            0,
+            Some(super::result(&Payload::Builtin(vec![decl]), &paths)),
+        ))
+        .unwrap();
+        let result = &doc["result"];
+        assert_eq!(keys(result), ["kind", "modules"]);
+        assert_eq!(keys(&result["modules"][0]), ["fields", "name"]);
+        assert_eq!(
+            keys(&result["modules"][0]["fields"][0]),
+            [
+                "default",
+                "description",
+                "name",
+                "range",
+                "required",
+                "type"
+            ]
+        );
+    }
+
+    #[test]
+    fn non_finite_floats_are_strings() {
+        assert_eq!(raw_value(&RawValue::Float(f64::INFINITY)), "inf");
+        assert_eq!(raw_value(&RawValue::Float(f64::NAN)), "nan");
+        assert_eq!(raw_value(&RawValue::Float(0.5)), 0.5);
+        assert_eq!(field_value(&FieldValue::Color([255, 0, 16])), "#ff0010");
     }
 }

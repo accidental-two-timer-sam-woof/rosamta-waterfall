@@ -1,0 +1,12 @@
+{
+  "command": "apply",
+  "exit_code": 1,
+  "json_version": 1,
+  "result": {
+    "batch": null,
+    "failure": null,
+    "items": [],
+    "outcome": "strict-blocked",
+    "recovery": null
+  }
+}

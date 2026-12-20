@@ -1,0 +1,59 @@
+{
+  "command": "init",
+  "exit_code": 2,
+  "json_version": 1,
+  "result": {
+    "apply": {
+      "batch": "20261110T020304Z",
+      "failure": null,
+      "items": [
+        {
+          "action": "delete",
+          "backup": null,
+          "entry_kind": null,
+          "output": "old-rc",
+          "reason": null,
+          "status": "done",
+          "target": "/home/u/.config/old/rc"
+        },
+        {
+          "action": "create",
+          "backup": null,
+          "entry_kind": null,
+          "output": "ghostty",
+          "reason": null,
+          "status": "done",
+          "target": "/home/u/.config/ghostty/config"
+        },
+        {
+          "action": "update",
+          "backup": null,
+          "entry_kind": null,
+          "output": "gitconfig",
+          "reason": "drift-conflict",
+          "status": "retained",
+          "target": "/home/u/.gitconfig"
+        },
+        {
+          "action": "update",
+          "backup": "/home/u/.local/state/rosamta/backups/20261110T020304Z/.zshrc",
+          "entry_kind": null,
+          "output": "zshrc",
+          "reason": null,
+          "status": "done",
+          "target": "/home/u/.zshrc"
+        }
+      ],
+      "outcome": "partial",
+      "recovery": null
+    },
+    "changes": [
+      {
+        "kind": "created",
+        "path": "/home/u/.config/rosamta/local.toml"
+      }
+    ],
+    "source": "/home/u/.local/share/rosamta",
+    "source_created": true
+  }
+}

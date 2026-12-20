@@ -1,0 +1,60 @@
+{
+  "command": "list",
+  "exit_code": 0,
+  "json_version": 1,
+  "result": {
+    "outputs": [
+      {
+        "enabled": true,
+        "enabled_by": [
+          {
+            "column": 1,
+            "line": 3,
+            "name": null,
+            "origin": "source",
+            "path": "/home/u/.local/share/rosamta/profile.toml"
+          }
+        ],
+        "kind": "builtin-overridden",
+        "name": "ghostty",
+        "ownership": "full",
+        "permissions": null,
+        "source": {
+          "builtin_template": "ghostty"
+        },
+        "takeover": false,
+        "target": {
+          "path": "/home/u/.config/ghostty/config"
+        }
+      },
+      {
+        "enabled": false,
+        "enabled_by": [],
+        "kind": "user",
+        "name": "nvim",
+        "ownership": "create-only",
+        "permissions": "0600",
+        "source": {
+          "copy": "/home/u/.local/share/rosamta/files/init.lua"
+        },
+        "takeover": true,
+        "target": {
+          "unavailable": "no target for windows"
+        }
+      },
+      {
+        "enabled": false,
+        "enabled_by": [],
+        "kind": "builtin-removed",
+        "name": "alacritty",
+        "ownership": null,
+        "permissions": null,
+        "source": null,
+        "takeover": null,
+        "target": {
+          "path": "/home/u/.config/alacritty/alacritty.toml"
+        }
+      }
+    ]
+  }
+}

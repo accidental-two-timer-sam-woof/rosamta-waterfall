@@ -1,0 +1,58 @@
+{
+  "command": "apply",
+  "exit_code": 1,
+  "json_version": 1,
+  "result": {
+    "batch": "20261110T020304Z",
+    "failure": {
+      "code": "exec.write-failed",
+      "item": 1,
+      "message": "cannot update ~/.ssh/config for output \"ssh-config\": ~/.ssh/config: permission denied (Permission denied)",
+      "os_error": {
+        "code": 13,
+        "message": "Permission denied"
+      },
+      "path": "/home/u/.ssh/config"
+    },
+    "items": [
+      {
+        "action": "update",
+        "backup": null,
+        "entry_kind": null,
+        "output": "zshrc",
+        "reason": null,
+        "status": "not-reverted",
+        "target": "/home/u/.zshrc"
+      },
+      {
+        "action": "update",
+        "backup": null,
+        "entry_kind": null,
+        "output": "ssh-config",
+        "reason": null,
+        "status": "failed",
+        "target": "/home/u/.ssh/config"
+      },
+      {
+        "action": "create",
+        "backup": null,
+        "entry_kind": null,
+        "output": "nvim",
+        "reason": null,
+        "status": "not-run",
+        "target": "/home/u/.config/nvim/init.lua"
+      }
+    ],
+    "outcome": "rollback-failed",
+    "recovery": {
+      "failures": [
+        {
+          "backup": "/home/u/.local/state/rosamta/backups/20261110T020304Z/.zshrc",
+          "path": "/home/u/.zshrc",
+          "reason": "recovery.changed"
+        }
+      ],
+      "state": "untouched"
+    }
+  }
+}

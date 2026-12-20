@@ -1,0 +1,35 @@
+{
+  "code": "preflight.collision",
+  "hint": "change the target of one output, or enable only one of them on this host",
+  "location": {
+    "column": 1,
+    "line": 12,
+    "name": null,
+    "origin": "source",
+    "path": "/home/u/.local/share/rosamta/manifest.toml"
+  },
+  "message": "outputs \"nvim\" and \"nvim-work\" have the same target ~/.config/nvim/init.lua",
+  "related": [
+    {
+      "location": {
+        "column": 1,
+        "line": 20,
+        "name": null,
+        "origin": "source",
+        "path": "/home/u/.local/share/rosamta/manifest.toml"
+      },
+      "message": "target of \"nvim-work\""
+    }
+  ],
+  "severity": "error",
+  "subjects": [
+    {
+      "kind": "output",
+      "value": "nvim"
+    },
+    {
+      "kind": "path",
+      "value": "/home/u/.config/nvim/init.lua"
+    }
+  ]
+}

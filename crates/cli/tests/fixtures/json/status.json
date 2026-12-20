@@ -1,0 +1,80 @@
+{
+  "command": "status",
+  "exit_code": 0,
+  "json_version": 1,
+  "result": {
+    "blocked": false,
+    "items": [
+      {
+        "action": "delete",
+        "disposition": "proceed",
+        "drift": false,
+        "entry_kind": null,
+        "mode": null,
+        "origin": "cleanup",
+        "output": "old-rc",
+        "reason": null,
+        "target": "/home/u/.config/old/rc"
+      },
+      {
+        "action": "create",
+        "disposition": "proceed",
+        "drift": false,
+        "entry_kind": null,
+        "mode": null,
+        "origin": "enabled",
+        "output": "ghostty",
+        "reason": null,
+        "target": "/home/u/.config/ghostty/config"
+      },
+      {
+        "action": "update",
+        "disposition": "retain",
+        "drift": true,
+        "entry_kind": null,
+        "mode": null,
+        "origin": "enabled",
+        "output": "gitconfig",
+        "reason": "drift-conflict",
+        "target": "/home/u/.gitconfig"
+      },
+      {
+        "action": "unchanged",
+        "disposition": "proceed",
+        "drift": false,
+        "entry_kind": null,
+        "mode": null,
+        "origin": "enabled",
+        "output": "nvim",
+        "reason": null,
+        "target": "/home/u/.config/nvim/init.lua"
+      },
+      {
+        "action": "update",
+        "disposition": "proceed",
+        "drift": false,
+        "entry_kind": null,
+        "mode": {
+          "from": "0644",
+          "to": "0600"
+        },
+        "origin": "enabled",
+        "output": "ssh-config",
+        "reason": null,
+        "target": "/home/u/.ssh/config"
+      },
+      {
+        "action": "update",
+        "disposition": "retain",
+        "drift": false,
+        "entry_kind": "symlink",
+        "mode": null,
+        "origin": "enabled",
+        "output": "zshrc",
+        "reason": "unmanaged",
+        "target": "/home/u/.zshrc"
+      }
+    ],
+    "strict": false
+  }
+}

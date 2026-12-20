@@ -1,0 +1,19 @@
+{
+  "command": "add",
+  "exit_code": 0,
+  "json_version": 1,
+  "result": {
+    "changes": [
+      {
+        "kind": "created",
+        "path": "/home/u/.local/share/rosamta/files/gitconfig"
+      },
+      {
+        "kind": "modified",
+        "path": "/home/u/.local/share/rosamta/manifest.toml"
+      }
+    ],
+    "output": "gitconfig",
+    "unchanged": false
+  }
+}
