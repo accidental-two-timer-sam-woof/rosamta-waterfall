@@ -293,6 +293,11 @@ impl Diagnostics {
         self.items.iter().any(|d| d.severity == Severity::Error)
     }
 
+    /// Proof that an error has already been recorded in `self`.
+    pub(crate) fn reported(&self) -> Option<Reported> {
+        self.has_errors().then_some(Reported(()))
+    }
+
     /// Whether any diagnostic has `code`.
     pub fn contains(&self, code: DiagCode) -> bool {
         self.items.iter().any(|d| d.code == code)
