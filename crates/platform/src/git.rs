@@ -362,16 +362,33 @@ fn write_attributes(dir: WorkDir<'_>, rel: &str, content: &str) -> Result<(), Gi
         .map_err(attributes_error)
 }
 
-/// Step 2 on Windows, through the held path (ASM-08).
+/// Step 2 on Windows, through the held path (ASM-08), without following links
+/// along `rel` (§4.16, §6.3).
 #[cfg(windows)]
 fn write_attributes(dir: WorkDir<'_>, rel: &str, content: &str) -> Result<(), GitError> {
     use std::io::Write;
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
     let WorkDir::Path(root) = dir;
-    let target = root.join(rel);
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(attributes_error)?;
+    let (dirs, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+    let mut current = root.to_path_buf();
+    for part in dirs.split('/').filter(|part| !part.is_empty()) {
+        current.push(part);
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !meta.is_dir() {
+                    return Err(attributes_error("path component is not a real directory"));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                std::fs::create_dir(&current).map_err(attributes_error)?;
+            }
+            Err(e) => return Err(attributes_error(e)),
+        }
     }
+    let target = current.join(name);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
