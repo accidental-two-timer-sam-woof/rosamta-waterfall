@@ -2,9 +2,9 @@
 
 use rosamta_core::path::HomePath;
 use rosamta_core::ports::{
-    BindProof, Content, DirEntry, FileInspection, FsError, FsIdentity, FsLockAcquire, FsLockProbe,
-    FsMutate, FsObserve, FsOp, HeldDir, InstanceToken, LocationKey, LockGuard, LockProbe,
-    PersistentId, Prepared, TreeListing,
+    BindProof, Content, DirEntry, FileId, FileInspection, FsError, FsIdentity, FsLockAcquire,
+    FsLockProbe, FsMutate, FsObserve, FsOp, HeldDir, InstanceToken, LocationKey, LockGuard,
+    LockProbe, PersistentId, Prepared, TreeListing,
 };
 
 /// Decorator around another adapter. It forwards the inner adapter's
@@ -41,6 +41,10 @@ impl<T: FsObserve> FsObserve for FaultFs<'_, T> {
 
     fn case_sensitive(&self, dir: &HomePath) -> Result<bool, FsError> {
         self.inner.case_sensitive(dir)
+    }
+
+    fn home_id(&self) -> Result<FileId, FsError> {
+        self.inner.home_id()
     }
 
     fn list_tree(&self, at: &HomePath) -> Result<TreeListing, FsError> {

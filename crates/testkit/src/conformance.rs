@@ -507,6 +507,8 @@ pub fn remove_temp_in_the_home_root<F: Fixture>(make: impl Fn() -> F) {
     let lock = lock(&fx);
     let bound = lock.bind(fx.fs()).unwrap_or_else(|e| panic!("bind: {e}"));
     let home_id = fx.home_id();
+    let reported = fx.fs().home_id().unwrap_or_else(|e| panic!("home_id: {e}"));
+    assert_eq!(reported.persistent(), home_id, "FsObserve::home_id");
     let temp = bound.raw_temp_name(&path(".gitconfig"));
     assert_eq!(temp.parent(), None, "{temp}");
     let name = temp.file_name().to_owned();

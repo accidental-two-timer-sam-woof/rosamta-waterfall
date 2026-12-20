@@ -98,6 +98,12 @@ pub trait FsObserve {
     /// Whether names in `dir` are case-sensitive.
     fn case_sensitive(&self, dir: &HomePath) -> Result<bool, FsError>;
 
+    /// The identity of home itself. `HomePath` cannot name home and
+    /// `Observation::parents` leaves it out, so this is separate. The
+    /// platform returns the identity of the home handle it opened at
+    /// startup (§6.1).
+    fn home_id(&self) -> Result<FileId, FsError>;
+
     /// Walks the whole tree under `at` through handles held from home, and
     /// checks at the end that the path still leads to `at` (§6.3 step 4).
     fn list_tree(&self, at: &HomePath) -> Result<TreeListing, FsError>;
@@ -273,6 +279,9 @@ mod tests {
             unreachable!()
         }
         fn case_sensitive(&self, _: &HomePath) -> Result<bool, FsError> {
+            unreachable!()
+        }
+        fn home_id(&self) -> Result<FileId, FsError> {
             unreachable!()
         }
         fn list_tree(&self, _: &HomePath) -> Result<TreeListing, FsError> {
