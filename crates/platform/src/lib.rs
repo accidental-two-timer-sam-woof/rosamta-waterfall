@@ -20,7 +20,7 @@ pub use unix::UnixFs;
 #[cfg(windows)]
 pub use windows::WindowsFs;
 
-pub use host::{HomeInvalid, HomeReason};
+pub use host::{HomeInvalid, HomeReason, HostError, collect_host_context};
 
 /// The filesystem adapter of this platform.
 #[cfg(unix)]
