@@ -3,10 +3,13 @@
 use std::ffi::OsString;
 
 use clap::{ArgGroup, Args, ColorChoice, Parser, Subcommand, ValueEnum};
-use rosamta_core::name::{FieldRef, ModuleName, OutputName, Tag};
+use rosamta_core::config::RawValue;
+use rosamta_core::host::Platform;
+use rosamta_core::name::{FieldRef, ModuleName, OutputName, Permissions, Tag};
+use rosamta_core::path::{RawPath, SourceRelPath};
 use rosamta_core::query::RefQuery;
 
-use crate::args::parse_ref_query;
+use crate::args::{parse_permissions, parse_ref_query, parse_set, parse_source_rel, parse_target};
 
 /// `after_long_help` for subcommands that only succeed or fail (SDS §9.7).
 macro_rules! help {
@@ -176,9 +179,10 @@ pub(crate) struct InitArgs {
     #[arg(long, value_name = "TAG")]
     pub tag: Vec<Tag>,
 
-    /// Set a local field value. May be repeated.
-    #[arg(long, value_name = "MODULE.FIELD=VALUE")]
-    pub set: Vec<String>,
+    /// Set a local field value. VALUE is TOML when it parses as one, such as
+    /// 14 or true; otherwise it is text. May be repeated.
+    #[arg(long, value_name = "MODULE.FIELD=VALUE", value_parser = parse_set)]
+    pub set: Vec<(FieldRef, RawValue)>,
 
     /// Clone the repository without applying it.
     #[arg(long, requires = "repo", conflicts_with = "apply_choices")]
@@ -210,25 +214,25 @@ pub(crate) struct ModifyArgs {
     pub output: OutputName,
 
     /// Render the template at PATH, relative to the source directory.
-    #[arg(long, value_name = "PATH", conflicts_with = "copy")]
-    pub template: Option<OsString>,
+    #[arg(long, value_name = "PATH", conflicts_with = "copy", value_parser = parse_source_rel)]
+    pub template: Option<SourceRelPath>,
 
     /// Copy the file at PATH, relative to the source directory.
-    #[arg(long, value_name = "PATH")]
-    pub copy: Option<OsString>,
+    #[arg(long, value_name = "PATH", value_parser = parse_source_rel)]
+    pub copy: Option<SourceRelPath>,
 
     /// Set the target, or the target on one platform (linux, macos, windows).
     /// May be repeated.
-    #[arg(long, value_name = "[PLATFORM=]PATH")]
-    pub target: Vec<OsString>,
+    #[arg(long, value_name = "[PLATFORM=]PATH", value_parser = parse_target)]
+    pub target: Vec<(Option<Platform>, RawPath)>,
 
     /// Set the ownership policy.
     #[arg(long, value_enum)]
     pub ownership: Option<Ownership>,
 
     /// Set the Unix permissions, for example 0600.
-    #[arg(long, value_name = "MODE")]
-    pub permissions: Option<String>,
+    #[arg(long, value_name = "MODE", value_parser = parse_permissions)]
+    pub permissions: Option<Permissions>,
 
     /// Allow or forbid taking over an existing file.
     #[arg(long, value_name = "BOOL")]
@@ -252,7 +256,7 @@ pub(crate) enum Ownership {
     CreateOnly,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
 pub(crate) enum Property {
     Source,
     Target,
