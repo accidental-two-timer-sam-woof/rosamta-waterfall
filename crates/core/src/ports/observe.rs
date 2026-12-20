@@ -293,8 +293,111 @@ impl LocationKey {
         Self { existing, missing }
     }
 
+    /// Compares the two keys part by part, identities first and then
+    /// names. Keys are the same when every part is equal; one key is the
+    /// ancestor of another when its parts are a proper prefix of the
+    /// other's. An existing component and a missing one never match.
     pub fn relation(&self, other: &LocationKey) -> Relation {
-        let _ = (&self.existing, &self.missing, other);
-        todo!("§6.2 location comparison")
+        let mine = self.parts();
+        let theirs = other.parts();
+        if !mine.zip(theirs).all(|(a, b)| a == b) {
+            return Relation::Unrelated;
+        }
+        let (mine_len, theirs_len) = (self.len(), other.len());
+        match mine_len.cmp(&theirs_len) {
+            std::cmp::Ordering::Equal => Relation::Same,
+            std::cmp::Ordering::Less => Relation::Ancestor,
+            std::cmp::Ordering::Greater => Relation::Descendant,
+        }
+    }
+
+    fn parts(&self) -> impl Iterator<Item = KeyPart<'_>> {
+        let ids = self.existing.iter().map(KeyPart::Id);
+        let names = self.missing.iter().map(|n| KeyPart::Name(n));
+        ids.chain(names)
+    }
+
+    fn len(&self) -> usize {
+        self.existing.len() + self.missing.len()
+    }
+}
+
+/// One component of a [`LocationKey`].
+#[derive(PartialEq, Eq)]
+enum KeyPart<'a> {
+    Id(&'a FileId),
+    Name(&'a str),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(n: u64) -> FileId {
+        FileId::unix(1, n)
+    }
+
+    fn key(existing: &[u64], missing: &[&str]) -> LocationKey {
+        LocationKey::new(
+            existing.iter().map(|n| id(*n)).collect(),
+            missing.iter().map(|s| (*s).to_owned()).collect(),
+        )
+    }
+
+    #[test]
+    fn location_relations_compare_identities_then_names() {
+        let cases = [
+            // Same: all identities, all names, or a mix.
+            (key(&[1, 2], &[]), key(&[1, 2], &[]), Relation::Same),
+            (
+                key(&[1], &["a", "b"]),
+                key(&[1], &["a", "b"]),
+                Relation::Same,
+            ),
+            // Ancestor and descendant, through identities and through names.
+            (key(&[1], &[]), key(&[1, 2], &[]), Relation::Ancestor),
+            (key(&[1, 2], &[]), key(&[1], &[]), Relation::Descendant),
+            (key(&[1, 2], &[]), key(&[1, 2], &["a"]), Relation::Ancestor),
+            (
+                key(&[1, 2], &["a", "b"]),
+                key(&[1, 2], &["a"]),
+                Relation::Descendant,
+            ),
+            (
+                key(&[1], &["a"]),
+                key(&[1], &["a", "b"]),
+                Relation::Ancestor,
+            ),
+            // Different identities or names.
+            (key(&[1, 2], &[]), key(&[1, 3], &[]), Relation::Unrelated),
+            (key(&[1], &["a"]), key(&[1], &["b"]), Relation::Unrelated),
+            (key(&[1], &["a"]), key(&[1], &["A"]), Relation::Unrelated),
+            (key(&[1, 2], &[]), key(&[1], &["x"]), Relation::Unrelated),
+            (
+                key(&[1], &["x", "y"]),
+                key(&[1, 5], &["y"]),
+                Relation::Unrelated,
+            ),
+            // The first component differs.
+            (key(&[1], &[]), key(&[2], &["a"]), Relation::Unrelated),
+        ];
+        for (a, b, want) in cases {
+            assert_eq!(a.relation(&b), want, "{a:?} vs {b:?}");
+        }
+    }
+
+    #[test]
+    fn identities_on_different_devices_differ() {
+        let a = LocationKey::new(vec![FileId::unix(1, 7)], vec![]);
+        let b = LocationKey::new(vec![FileId::unix(2, 7)], vec![]);
+        assert_eq!(a.relation(&b), Relation::Unrelated);
+    }
+
+    #[test]
+    fn relation_is_symmetric_in_direction() {
+        let parent = key(&[1, 2], &["a"]);
+        let child = key(&[1, 2], &["a", "b"]);
+        assert_eq!(parent.relation(&child), Relation::Ancestor);
+        assert_eq!(child.relation(&parent), Relation::Descendant);
     }
 }
