@@ -1,7 +1,24 @@
-//! `LoadedSource` builders for tests (feature `test-support`).
+//! `LoadedSource` and `TemplateValues` builders for tests (feature
+//! `test-support`).
 
-use super::{CompiledTemplate, LoadedSource, References, TemplateMeta, engine};
+use std::collections::BTreeMap;
+
+use super::{
+    CompiledTemplate, HostValues, LoadedSource, References, TemplateMeta, TemplateValues, engine,
+};
+use crate::config::FieldValue;
+use crate::name::{FieldName, ModuleName};
 use crate::ports::Observation;
+
+impl TemplateValues {
+    /// Values that did not go through `PreflightChecker::check_inputs`.
+    pub fn for_tests(
+        modules: BTreeMap<ModuleName, BTreeMap<FieldName, Option<FieldValue>>>,
+        host: HostValues,
+    ) -> Self {
+        Self::new(modules, host)
+    }
+}
 
 impl LoadedSource {
     /// A compiled template with the given metadata and references. It
