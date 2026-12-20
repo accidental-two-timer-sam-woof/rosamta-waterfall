@@ -301,6 +301,7 @@ dependencies = [
  "serde",
  "serde_json",
  "similar",
+ "toml_edit",
 ]
 
 [[package]]

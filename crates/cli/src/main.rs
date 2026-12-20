@@ -2,7 +2,11 @@
 
 mod args;
 mod cli;
+#[allow(dead_code, reason = "run wires it in the next commit")]
+mod output;
 mod run;
+#[allow(dead_code, reason = "run wires it in the next commit")]
+mod term;
 
 use std::process::ExitCode;
 

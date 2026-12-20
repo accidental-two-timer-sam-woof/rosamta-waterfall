@@ -13,6 +13,11 @@ rosamta-platform.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 similar.workspace = true
+# Parses `init --set` values as TOML (SDS §9.2).
+toml_edit.workspace = true
+
+[dev-dependencies]
+rosamta-core = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true
