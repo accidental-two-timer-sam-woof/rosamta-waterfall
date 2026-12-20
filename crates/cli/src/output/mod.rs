@@ -421,3 +421,6 @@ fn recovery_text(reason: &RecoveryFailureKind) -> String {
         RecoveryFailureKind::Fs(error) => error.to_string(),
     }
 }
+
+#[cfg(test)]
+pub(crate) mod fixtures;
