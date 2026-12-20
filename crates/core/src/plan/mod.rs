@@ -1,6 +1,8 @@
 //! Plans and the §5.11 decisions (SDS §4.12, C3). Preview, status, and
 //! apply share one `Planner`.
 
+mod choices;
+mod decide;
 mod planner;
 #[cfg(any(test, feature = "test-support"))]
 mod testing;
