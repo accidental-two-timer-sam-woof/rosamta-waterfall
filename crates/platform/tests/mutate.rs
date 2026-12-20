@@ -1,6 +1,6 @@
-//! Bound operations of the Unix adapter beyond the conformance suite.
+//! Bound operations of the platform adapter beyond the conformance suite.
 
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -10,11 +10,10 @@ use std::fs;
 use common::TempHome;
 use rosamta_core::diag::Diagnostics;
 use rosamta_core::path::HomePath;
-use rosamta_core::ports::{
-    Applied, Content, FsErrorKind, FsObserve, FsOp, NewMode, Observation, SecurityInfo, Source,
-    StagedTemp, StaleWhat, WorkDir, WriteLock,
-};
-use rosamta_platform::UnixFs;
+#[cfg(unix)]
+use rosamta_core::ports::{Applied, NewMode, SecurityInfo, Source, StagedTemp, StaleWhat};
+use rosamta_core::ports::{Content, FsErrorKind, FsObserve, FsOp, Observation, WorkDir, WriteLock};
+use rosamta_platform::DefaultFs;
 
 fn path(rel: &str) -> HomePath {
     HomePath::parse(rel).unwrap()
@@ -27,11 +26,12 @@ fn observe(fx: &TempHome, rel: &str) -> Observation {
         .observation
 }
 
-fn lock(fs: &UnixFs) -> WriteLock {
+fn lock(fs: &DefaultFs) -> WriteLock {
     WriteLock::acquire(fs, &path(".local/state/rosamta"), &mut Diagnostics::new())
         .unwrap_or_else(|_| panic!("expected the write lock"))
 }
 
+#[cfg(unix)]
 #[test]
 fn new_files_get_0666_minus_the_umask() {
     let fx = TempHome::with_umask(0o027);
@@ -83,6 +83,7 @@ fn new_files_get_0666_minus_the_umask() {
     assert_eq!(fx.read("d/declared").as_deref(), Some(&b"y"[..]));
 }
 
+#[cfg(unix)]
 #[test]
 fn confirm_undoes_a_create_when_the_parent_moved() {
     let fx = TempHome::new();
@@ -109,6 +110,7 @@ fn confirm_undoes_a_create_when_the_parent_moved() {
     assert!(!fx.path("a/d/new.conf").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn confirm_undoes_a_replace_and_a_delete_when_the_parent_moved() {
     for delete in [false, true] {
@@ -210,8 +212,25 @@ fn move_dir_never_replaces_and_hold_dir_rechecks() {
 
     let staging = observe(&fx, ".local/share/.src.rosamta-tmp.1.1");
     let held = bound.hold_dir(&staging).unwrap();
+    #[cfg(unix)]
     assert!(matches!(held.work_dir(), WorkDir::Fd(_)));
+    #[cfg(windows)]
+    assert!(matches!(held.work_dir(), WorkDir::Path(_)));
     held.recheck().unwrap();
+
+    // On Windows, holding a directory without `FILE_SHARE_DELETE` prevents
+    // renaming it while held (ASM-08), so drop `held` before `MoveDir`.
+    #[cfg(windows)]
+    {
+        assert!(
+            fs::rename(
+                fx.path(".local/share/.src.rosamta-tmp.1.1"),
+                fx.path(".local/share/blocked")
+            )
+            .is_err()
+        );
+        drop(held);
+    }
 
     let taken = observe(&fx, ".local/share/taken");
     let err = bound
@@ -236,7 +255,8 @@ fn move_dir_never_replaces_and_hold_dir_rechecks() {
         .unwrap();
     assert_eq!(moved.result.id(), staging.id());
     assert_eq!(fx.read(".local/share/src/f").as_deref(), Some(&b"x"[..]));
-    // The held directory moved away from its path.
+    // On Unix, the held directory moved away from its path (ASM-06).
+    #[cfg(unix)]
     assert_eq!(
         held.recheck().unwrap_err().kind,
         FsErrorKind::Stale(StaleWhat::PathMoved)
@@ -255,7 +275,9 @@ fn append_line_creates_a_private_journal() {
         fx.read("txn/1/journal").as_deref(),
         Some(&b"one\ntwo\n"[..])
     );
+    #[cfg(unix)]
     assert_eq!(fx.mode("txn/1/journal"), 0o600);
     bound.ensure_private_dir(&path("backups/a/b")).unwrap();
+    #[cfg(unix)]
     assert_eq!(fx.mode("backups/a/b"), 0o700);
 }

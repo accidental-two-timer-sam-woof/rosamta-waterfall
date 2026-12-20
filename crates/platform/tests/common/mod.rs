@@ -1,21 +1,26 @@
-//! A temporary home directory for tests of the Unix adapter.
+//! A temporary home directory for tests of the platform filesystem adapter.
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(windows)]
+use rosamta_core::path::HomePath;
+#[cfg(windows)]
+use rosamta_core::ports::{Content, FsObserve};
 use rosamta_core::ports::{FileId, PersistentId};
-use rosamta_platform::UnixFs;
+use rosamta_platform::DefaultFs;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-/// The umask the fixtures pass to the adapter.
+/// The umask the fixtures pass to the adapter (ignored on Windows).
 pub const UMASK: u32 = 0o022;
 
-/// A fresh `0700` directory under the system temporary directory, removed
+/// A fresh private directory under the system temporary directory, removed
 /// on drop.
 pub struct TempDir(PathBuf);
 
@@ -25,7 +30,10 @@ impl TempDir {
         let path =
             std::env::temp_dir().join(format!("rosamta-platform-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
+        #[cfg(unix)]
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        #[cfg(windows)]
+        fs::create_dir(&path).unwrap();
         Self(path)
     }
 
@@ -42,7 +50,7 @@ impl Drop for TempDir {
 
 /// An adapter on a temporary home, with direct access to the same tree.
 pub struct TempHome {
-    pub fs: UnixFs,
+    pub fs: DefaultFs,
     pub dir: TempDir,
 }
 
@@ -53,7 +61,7 @@ impl TempHome {
 
     pub fn with_umask(umask: u32) -> Self {
         let dir = TempDir::new();
-        let fs = UnixFs::open(dir.path(), umask).unwrap();
+        let fs = DefaultFs::open(dir.path(), umask).unwrap();
         Self { fs, dir }
     }
 
@@ -67,24 +75,38 @@ impl TempHome {
         }
     }
 
+    #[cfg(unix)]
     pub fn mode(&self, rel: &str) -> u32 {
         fs::symlink_metadata(self.path(rel)).unwrap().mode() & 0o7777
     }
 
+    #[cfg(unix)]
     pub fn id(&self, rel: &str) -> FileId {
         let meta = fs::symlink_metadata(self.path(rel)).unwrap();
         FileId::unix(meta.dev(), meta.ino())
     }
+
+    #[cfg(windows)]
+    pub fn id(&self, rel: &str) -> FileId {
+        self.fs
+            .inspect(&HomePath::parse(rel).unwrap(), Content::Discard)
+            .unwrap()
+            .observation
+            .id()
+            .unwrap()
+    }
 }
 
 impl TempHome {
-    /// Writes in place, keeping the identity of an existing file. A new
-    /// file gets `0644`, whatever the process umask.
+    /// Writes in place, keeping the identity of an existing file. On Unix, a
+    /// new file gets `0644`, whatever the process umask.
     pub fn put_file(&self, path: &str, bytes: &[u8]) {
         self.make_parent(path);
         let full = self.path(path);
+        #[cfg(unix)]
         let existed = full.exists();
         fs::write(&full, bytes).unwrap();
+        #[cfg(unix)]
         if !existed {
             fs::set_permissions(&full, fs::Permissions::from_mode(0o644)).unwrap();
         }
@@ -96,7 +118,20 @@ impl TempHome {
 
     pub fn put_symlink(&self, path: &str, target: &str) {
         self.make_parent(path);
-        std::os::unix::fs::symlink(target, self.path(path)).unwrap();
+        let full = self.path(path);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, &full).unwrap();
+        #[cfg(windows)]
+        {
+            let resolved = full
+                .parent()
+                .map_or_else(|| PathBuf::from(target), |parent| parent.join(target));
+            if resolved.is_dir() {
+                std::os::windows::fs::symlink_dir(target, &full).unwrap();
+            } else {
+                std::os::windows::fs::symlink_file(target, &full).unwrap();
+            }
+        }
     }
 
     pub fn read(&self, path: &str) -> Option<Vec<u8>> {
@@ -107,14 +142,24 @@ impl TempHome {
         }
     }
 
+    #[cfg(unix)]
     pub fn home_id(&self) -> PersistentId {
         let meta = fs::metadata(self.dir.path()).unwrap();
         FileId::unix(meta.dev(), meta.ino()).persistent()
     }
 
+    #[cfg(windows)]
+    pub fn home_id(&self) -> PersistentId {
+        self.fs.home_id().unwrap().persistent()
+    }
+
+    #[cfg(unix)]
     pub fn put_mode(&self, path: &str, mode: u32) {
         fs::set_permissions(self.path(path), fs::Permissions::from_mode(mode)).unwrap();
     }
+
+    #[cfg(windows)]
+    pub fn put_mode(&self, _path: &str, _mode: u32) {}
 
     pub fn read_link(&self, path: &str) -> Option<String> {
         let full = self.path(path);

@@ -1,6 +1,6 @@
-//! The write lock of the Unix adapter (SDS §6.7).
+//! The write lock of the platform adapter (SDS §6.7).
 
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -9,13 +9,13 @@ use common::TempHome;
 use rosamta_core::diag::{Diagnostics, codes};
 use rosamta_core::path::HomePath;
 use rosamta_core::ports::{FsErrorKind, FsLockProbe, LockProbe, WriteLock};
-use rosamta_platform::UnixFs;
+use rosamta_platform::DefaultFs;
 
 fn path(rel: &str) -> HomePath {
     HomePath::parse(rel).unwrap()
 }
 
-fn lock(fs: &UnixFs) -> WriteLock {
+fn lock(fs: &DefaultFs) -> WriteLock {
     WriteLock::acquire(fs, &path(".local/state/rosamta"), &mut Diagnostics::new())
         .unwrap_or_else(|_| panic!("expected the write lock"))
 }
@@ -41,12 +41,15 @@ fn a_link_as_the_state_directory_is_refused() {
 #[test]
 fn the_lock_excludes_another_adapter_on_the_same_home() {
     let fx = TempHome::new();
-    let other = UnixFs::open(fx.dir.path(), common::UMASK).unwrap();
+    let other = DefaultFs::open(fx.dir.path(), common::UMASK).unwrap();
     let state = path(".local/state/rosamta");
 
     let held = lock(&fx.fs);
-    assert_eq!(fx.mode(".local/state/rosamta"), 0o700);
-    assert_eq!(fx.mode(".local/state/rosamta/lock"), 0o600);
+    #[cfg(unix)]
+    {
+        assert_eq!(fx.mode(".local/state/rosamta"), 0o700);
+        assert_eq!(fx.mode(".local/state/rosamta/lock"), 0o600);
+    }
     let mut diags = Diagnostics::new();
     assert!(WriteLock::acquire(&other, &state, &mut diags).is_err());
     assert!(diags.contains(codes::LOCK_BUSY));
