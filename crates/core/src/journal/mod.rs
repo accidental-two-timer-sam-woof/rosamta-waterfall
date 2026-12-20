@@ -32,6 +32,11 @@ impl<'a> TempJournal<'a> {
         log::stage(&mut self.inner, target)
     }
 
+    /// The batch directory `open` created, which may carry a `-n` suffix.
+    pub(crate) fn dir(&self) -> &HomePath {
+        log::dir(&self.inner)
+    }
+
     /// Removes the staged temporary files with `BoundFs::remove_temp`.
     /// Only when none remain, takes `txn/<op_id>/` with `list_tree`, checks
     /// that the listing's `root` is the directory `open` created, and

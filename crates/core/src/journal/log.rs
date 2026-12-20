@@ -99,6 +99,10 @@ fn taken(err: &FsError) -> bool {
     )
 }
 
+pub(super) fn dir<'j>(journal: &'j Journal<'_>) -> &'j HomePath {
+    &journal.dir.at
+}
+
 pub(super) fn stage(journal: &mut Journal<'_>, target: &HomePath) -> Result<StagedTemp, FsError> {
     let fs = journal.bound.observe();
     let temp = journal.bound.raw_temp_name(target);
