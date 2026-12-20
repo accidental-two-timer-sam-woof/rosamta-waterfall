@@ -322,8 +322,10 @@ name = "rosamta-platform"
 version = "0.1.0-dev"
 dependencies = [
  "hostname",
+ "libc",
  "rosamta-core",
  "rustix",
+ "sha2",
  "windows-sys 0.61.2",
 ]
 
