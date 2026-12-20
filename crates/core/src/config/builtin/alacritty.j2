@@ -38,7 +38,7 @@ history = {{ terminal.scrollback }}
 {% macro modifiers(parts) -%}
 {%- for mod in parts -%}{% if (mod | lower) in aliases %}{{ aliases[mod | lower] }}{% else %}{{ mod }}{% endif %}{% if not loop.last %}|{% endif %}{%- endfor -%}
 {%- endmacro %}
-{% set named_keys = {"tab":"Tab","enter":"Enter","escape":"Escape","space":"Space","backspace":"Backspace","left":"ArrowLeft","right":"ArrowRight","up":"ArrowUp","down":"ArrowDown"} %}
+{% set named_keys = {"tab":"Tab","enter":"Enter","escape":"Escape","space":"Space","backspace":"Backspace","left":"ArrowLeft","right":"ArrowRight","up":"ArrowUp","down":"ArrowDown","plus":"+","minus":"-","equal":"="} %}
 {% for key, action in terminal.keybindings | items %}{% if action != "close_tab" and (host.os == "macos" or action not in ["new_tab", "next_tab", "previous_tab"]) %}{% set parts = key | split("+") %}
 {% set last = parts[-1] %}
 [[keyboard.bindings]]
