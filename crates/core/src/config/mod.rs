@@ -5,7 +5,9 @@
 //! `builtin.rs`.
 
 pub mod builtin;
+mod dup_scan;
 mod loader;
+mod manifest;
 mod module;
 mod parse;
 mod profile;
