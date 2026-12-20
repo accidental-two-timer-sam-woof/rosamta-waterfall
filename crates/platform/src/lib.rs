@@ -2,8 +2,6 @@
 //!
 //! The executable builds the filesystem adapter with [`default_fs`], which
 //! returns the platform type that implements all four filesystem ports.
-//! Only the Linux and macOS adapter is implemented; the Windows one is a
-//! stub that fails with `Unsupported`.
 
 use std::path::Path;
 
