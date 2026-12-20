@@ -307,6 +307,84 @@ mod tests {
         );
     }
 
+    /// Applies each diff with GNU `patch --binary -p1` in a scratch home
+    /// and checks the result byte for byte (§9.4). Skipped when GNU patch
+    /// is not installed. Unix only: one name has a backslash.
+    #[cfg(unix)]
+    #[test]
+    fn gnu_patch_reproduces_the_target() {
+        use std::process::Command;
+
+        let gnu = Command::new("patch")
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("GNU patch"));
+        if !gnu {
+            eprintln!("skipped: GNU patch is not installed");
+            return;
+        }
+        type Case = (&'static str, Option<&'static [u8]>, Option<&'static [u8]>);
+        let cases: &[Case] = &[
+            (
+                ".config/app/config",
+                Some(b"a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\n"),
+                Some(b"a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nK\nl\nm\n"),
+            ),
+            (
+                ".crlf",
+                Some(b"one\r\ntwo\r\n"),
+                Some(b"one\r\n2\r\nthree\r\n"),
+            ),
+            (".no-eol", Some(b"x\ny"), Some(b"x\nz")),
+            (".add-eol", Some(b"x\ny"), Some(b"x\ny\n")),
+            (".drop-eol", Some(b"x\ny\n"), Some(b"x\ny")),
+            (".lone-cr", Some(b"a\rb\nc\n"), Some(b"a\rB\nc\n")),
+            ("My Files/a \"quoted\" name", Some(b"old\n"), Some(b"new\n")),
+            ("back\\slash\ttab", Some(b"1\n"), Some(b"2\n")),
+            (".config/new/file", None, Some(b"created\nno eol")),
+            (".old", Some(b"gone\n"), None),
+            (
+                "unicode-\u{fc}",
+                Some("caf\u{e9}\n".as_bytes()),
+                Some(b"tea\n"),
+            ),
+        ];
+        let root = std::env::temp_dir().join(format!("rosamta-patch-test-{}", std::process::id()));
+        let home = root.join("home");
+        for (i, (path, old, new)) in cases.iter().enumerate() {
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&home).unwrap();
+            let file = home.join(path);
+            if let Some(old) = old {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(&file, old).unwrap();
+            }
+            let Some(FileDiff::Text(text)) = diff(path, *old, *new) else {
+                panic!("case {i}: expected a text diff");
+            };
+            let patch_file = root.join("change.patch");
+            std::fs::write(&patch_file, &text).unwrap();
+            let out = Command::new("patch")
+                .args(["--binary", "-p1", "--batch", "--silent", "-d"])
+                .arg(&home)
+                .arg("-i")
+                .arg(&patch_file)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "case {i} {path:?}: {}{}\n{text}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            match new {
+                Some(new) => assert_eq!(&std::fs::read(&file).unwrap(), new, "case {i} {path:?}"),
+                None => assert!(!file.exists(), "case {i} {path:?}: not deleted"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn header_paths_with_special_characters_are_quoted() {
         assert_eq!(quote_path("a/.config/app"), "a/.config/app");
