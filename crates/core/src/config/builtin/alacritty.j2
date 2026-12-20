@@ -45,4 +45,4 @@ history = {{ terminal.scrollback }}
 key = {% if (last | lower) in named_keys %}{{ named_keys[last | lower] | tojson }}{% elif last | length == 1 %}{{ last | upper | tojson }}{% else %}{{ last | tojson }}{% endif %}
 {% if parts | length > 1 %}mods = {{ modifiers(parts[:-1]) | tojson }}
 {% endif %}action = {{ actions[action] | tojson }}
-{% endif %}{% endfor %}{% endif %}
+{% endif %}{% endfor %}{% endif -%}
