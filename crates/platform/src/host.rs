@@ -36,12 +36,32 @@ pub fn collect_host_context() -> Result<HostContext, HostError> {
         .map_err(HostError::Hostname)?
         .to_string_lossy()
         .into_owned();
-    let real = std::fs::canonicalize(&home).ok();
+    let real = canonical_home(&home);
     let mut host = HostContext::new(current_platform(), hostname, home, std::env::vars_os());
     if let Some(real) = real.filter(|real| *real != host.home) {
         host = host.with_home_real(real);
     }
     Ok(host)
+}
+
+/// Resolves the real path of `home`. On Windows, strips the `\\?\` prefix
+/// added by `std::fs::canonicalize` for drive-letter paths so `HostContext`
+/// path normalization (§6.1 step 2–4) accepts it.
+fn canonical_home(home: &std::path::Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(home).ok()?;
+    #[cfg(windows)]
+    {
+        if let Some(rest) = real.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            let mut chars = rest.chars();
+            if matches!(
+                (chars.next(), chars.next(), chars.next()),
+                (Some(c), Some(':'), Some('\\')) if c.is_ascii_alphabetic()
+            ) {
+                return Some(PathBuf::from(rest));
+            }
+        }
+    }
+    Some(real)
 }
 
 /// Why the host snapshot cannot be collected.
@@ -119,7 +139,7 @@ mod tests {
         assert!(host.home.is_absolute());
         assert_eq!(host.env("PATH"), std::env::var_os("PATH").as_deref());
         if let Some(real) = host.home_real() {
-            assert_eq!(real, std::fs::canonicalize(&host.home).unwrap());
+            assert_eq!(Some(real), canonical_home(&host.home).as_deref());
         }
     }
 
