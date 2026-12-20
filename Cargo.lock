@@ -324,6 +324,7 @@ dependencies = [
  "hostname",
  "libc",
  "rosamta-core",
+ "rosamta-testkit",
  "rustix",
  "sha2",
  "windows-sys 0.61.2",

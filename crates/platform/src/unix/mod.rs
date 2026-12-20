@@ -5,8 +5,11 @@
 //! link among the parent directories is never followed (§6.1, ASM-05).
 
 mod lock;
+mod mutate;
 mod read;
 mod sys;
+#[cfg(test)]
+mod tests;
 
 use std::collections::BTreeMap;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -36,13 +39,15 @@ pub struct UnixFs {
     home: OwnedFd,
     home_id: FileId,
     home_real: PathBuf,
+    umask: u32,
 }
 
 impl UnixFs {
     /// Opens and holds `home`, then checks it (§6.1): an existing absolute
     /// directory, not the root, owned by the effective user, and not
-    /// world-writable.
-    pub fn open(home: &Path) -> Result<Self, HomeInvalid> {
+    /// world-writable. `umask` is the process umask, read once at startup
+    /// with [`crate::read_umask`]; new files get `0666` minus it (§6.4).
+    pub fn open(home: &Path, umask: u32) -> Result<Self, HomeInvalid> {
         let invalid = |reason| HomeInvalid {
             home: home.to_path_buf(),
             reason,
@@ -69,6 +74,7 @@ impl UnixFs {
             home_id: sys::id_of(&st),
             home: fd,
             home_real,
+            umask: umask & 0o777,
         })
     }
 
@@ -162,6 +168,11 @@ impl UnixFs {
             current = Some(next);
         }
         current.ok_or_else(|| FsError::new(FsErrorKind::NotFound, at.clone()))
+    }
+
+    /// `0666` minus the umask (§6.4).
+    fn default_file_mode(&self) -> u32 {
+        0o666 & !self.umask
     }
 }
 

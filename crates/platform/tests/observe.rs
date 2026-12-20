@@ -169,7 +169,7 @@ fn location_keys_compare_existing_identities() {
 #[test]
 fn unsafe_homes_are_rejected() {
     let dir = TempDir::new();
-    let reason = |home: &std::path::Path| UnixFs::open(home).unwrap_err().reason;
+    let reason = |home: &std::path::Path| UnixFs::open(home, 0o022).unwrap_err().reason;
 
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o777)).unwrap();
     assert!(matches!(
@@ -190,5 +190,5 @@ fn unsafe_homes_are_rejected() {
         reason(std::path::Path::new("/")),
         HomeReason::Rejected(_)
     ));
-    assert!(UnixFs::open(dir.path()).is_ok());
+    assert!(UnixFs::open(dir.path(), 0o022).is_ok());
 }

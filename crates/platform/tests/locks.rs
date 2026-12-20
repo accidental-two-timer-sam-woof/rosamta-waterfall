@@ -41,7 +41,7 @@ fn a_link_as_the_state_directory_is_refused() {
 #[test]
 fn the_lock_excludes_another_adapter_on_the_same_home() {
     let fx = TempHome::new();
-    let other = UnixFs::open(fx.dir.path()).unwrap();
+    let other = UnixFs::open(fx.dir.path(), common::UMASK).unwrap();
     let state = path(".local/state/rosamta");
 
     let held = lock(&fx.fs);
