@@ -633,3 +633,267 @@ fn quote(s: &str) -> String {
     out.push('"');
     out
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use rosamta_core::diag::Diagnostics;
+
+    use super::*;
+    use crate::output::fixtures;
+
+    fn text(payload: &Payload<'_>) -> String {
+        render(payload, &fixtures::paths(), Palette::PLAIN)
+    }
+
+    #[test]
+    fn status_lists_changes_with_drift_marks() {
+        let plan = fixtures::plan(false);
+        assert_eq!(
+            text(&Payload::Plan {
+                plan: &plan,
+                strict: false,
+                diff: false
+            }),
+            "\
+delete  ~/.config/old/rc          old-rc      proceed
+create  ~/.config/ghostty/config  ghostty     proceed
+update  ~/.gitconfig              gitconfig   retain: drift-conflict       drift
+update  ~/.ssh/config             ssh-config  proceed                      mode 0644 -> 0600
+update  ~/.zshrc                  zshrc       retain: unmanaged (symlink)
+"
+        );
+    }
+
+    #[test]
+    fn diff_lists_every_item_then_the_content_differences() {
+        let plan = fixtures::plan(true);
+        let out = text(&Payload::Plan {
+            plan: &plan,
+            strict: true,
+            diff: true,
+        });
+        assert!(out.starts_with(
+            "strict mode: 1 drift conflict, apply would not write anything\n\
+             delete     ~/.config/old/rc          old-rc      proceed\n"
+        ));
+        assert!(out.contains("unchanged  ~/.config/nvim/init.lua"));
+        assert!(out.contains(
+            "\n--- /dev/null\n+++ b/.config/ghostty/config\n@@ -0,0 +1,2 @@\n\
+             +background = #1a1b26\n+foreground = #c0caf5\n"
+        ));
+        assert!(out.contains("\n--- a/.config/old/rc\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n"));
+        // A retained item also shows what overwriting would write.
+        assert!(out.contains("--- a/.gitconfig\n+++ b/.gitconfig\n"));
+        // A link has no current content to compare.
+        assert!(out.contains("--- /dev/null\n+++ b/.zshrc\n"));
+        // Only the mode changes: no content difference.
+        assert!(!out.contains("a/.ssh/config"));
+    }
+
+    #[test]
+    fn diff_lines_are_colored_only_in_hunks() {
+        let colored = color_diff("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n", Palette::COLOR);
+        assert!(colored.starts_with("--- a/x\n+++ b/x\n@@ -1 +1 @@\n"));
+        assert!(colored.contains("\x1b[31m-a\x1b[0m\n\x1b[32m+b\x1b[0m\n"));
+    }
+
+    #[test]
+    fn apply_lists_results_and_counts() {
+        let report = fixtures::partial_report();
+        assert_eq!(
+            text(&Payload::Apply(ApplyView::Report(&report))),
+            "\
+done      delete  ~/.config/old/rc          old-rc
+done      create  ~/.config/ghostty/config  ghostty
+retained  update  ~/.gitconfig              gitconfig  drift-conflict
+done      update  ~/.zshrc                  zshrc      backup: ~/.local/state/rosamta/backups/20261110T020304Z/.zshrc
+3 done, 1 retained
+"
+        );
+        let rejected = ApplyView::Rejected(rosamta_core::apply::ApplyOutcome::PreflightFailed);
+        assert_eq!(text(&Payload::Apply(rejected)), "");
+    }
+
+    #[test]
+    fn diagnostics_show_location_notes_and_hint() {
+        let out = diagnostic(&fixtures::collision(), &fixtures::paths(), Palette::PLAIN);
+        assert_eq!(
+            out,
+            "\
+error[preflight.collision]: outputs \"nvim\" and \"nvim-work\" have the same target ~/.config/nvim/init.lua
+  --> ~/.local/share/rosamta/manifest.toml:12:1
+   = note: ~/.local/share/rosamta/manifest.toml:20:1: target of \"nvim-work\"
+   = hint: change the target of one output, or enable only one of them on this host
+"
+        );
+        let colored = diagnostic(&fixtures::collision(), &fixtures::paths(), Palette::COLOR);
+        assert!(colored.starts_with("\x1b[1;31merror\x1b[0m[preflight.collision]"));
+    }
+
+    #[test]
+    fn locations_name_their_origin() {
+        let paths = fixtures::paths();
+        let at = |origin| location(&SourceLocation::new(origin), &paths);
+        assert_eq!(at(Origin::Builtin("builtin:ghostty")), "builtin:ghostty");
+        assert_eq!(
+            at(Origin::Environment("XDG_STATE_HOME".into())),
+            "environment XDG_STATE_HOME"
+        );
+        assert_eq!(
+            at(Origin::Argument("--overwrite '~/x'".into())),
+            "argument --overwrite '~/x'"
+        );
+        let no_source = Paths::new(fixtures::home(), None);
+        let rel = rosamta_core::path::SourceRelPath::parse("manifest.toml").unwrap();
+        assert_eq!(
+            location(&SourceLocation::at(Origin::Source(rel), 3, 2), &no_source),
+            "manifest.toml:3:2"
+        );
+    }
+
+    #[test]
+    fn execution_errors_become_diagnostics() {
+        let mut diags = Diagnostics::new();
+        super::super::report_diagnostics(&fixtures::failed_report(true), &mut diags);
+        let out: String = diags
+            .iter()
+            .map(|d| diagnostic(d, &fixtures::paths(), Palette::PLAIN))
+            .collect();
+        assert_eq!(
+            out,
+            "\
+error[exec.write-failed]: cannot update ~/.ssh/config for output \"ssh-config\": ~/.ssh/config: permission denied (Permission denied)
+  --> ~/.ssh/config
+   = note: ~/.ssh/config: every output and the state file were restored to how they were before apply
+"
+        );
+
+        let mut diags = Diagnostics::new();
+        super::super::report_diagnostics(&fixtures::failed_report(false), &mut diags);
+        let codes: Vec<_> = diags.iter().map(|d| d.code.as_str()).collect();
+        assert_eq!(codes, ["exec.write-failed", "recovery.changed"]);
+        let restore = diags.iter().nth(1).unwrap();
+        assert!(
+            restore
+                .message
+                .contains("backed up at ~/.local/state/rosamta/backups/20261110T020304Z/.zshrc")
+        );
+        assert!(diags.iter().next().unwrap().related.is_empty());
+    }
+
+    #[test]
+    fn result_blocks_list_one_property_per_line() {
+        let listings = fixtures::listings();
+        assert_eq!(
+            text(&Payload::List(&listings)),
+            "\
+ghostty  builtin-overridden  enabled
+  source       template builtin:ghostty
+  target       ~/.config/ghostty/config
+  ownership    full
+  permissions  -
+  takeover     false
+  enabled by   ~/.local/share/rosamta/profile.toml:3:1
+
+nvim  user  disabled
+  source       copy ~/.local/share/rosamta/files/init.lua
+  target       unavailable: no target for windows
+  ownership    create-only
+  permissions  0600
+  takeover     true
+  enabled by   -
+
+alacritty  builtin-removed  disabled
+  source       -
+  target       ~/.config/alacritty/alacritty.toml
+  ownership    -
+  permissions  -
+  takeover     -
+  enabled by   -
+"
+        );
+        let value = fixtures::value();
+        assert_eq!(
+            text(&Payload::Value(&value)),
+            "\
+git.email
+  value        [\"me@example.com\", { \"work\" = \"me@work.example\" }]
+  source       local ~/.config/rosamta/local.toml:4:9
+  overrides    profile ~/.local/share/rosamta/profile.toml:7:9 (rule work at ~/.local/share/rosamta/profile.toml:5:1)
+  declared at  ~/.local/share/rosamta/modules/git.toml:2:1
+"
+        );
+        let op = fixtures::operation();
+        assert_eq!(
+            text(&Payload::Operation(&op)),
+            "\
+gitconfig
+  created   ~/.local/share/rosamta/files/gitconfig
+  modified  ~/.local/share/rosamta/manifest.toml
+"
+        );
+        let init = fixtures::init_result();
+        let report = fixtures::partial_report();
+        let out = text(&Payload::Init {
+            result: &init,
+            apply: Some(ApplyView::Report(&report)),
+        });
+        assert!(out.starts_with(
+            "~/.local/share/rosamta  created\n  created  ~/.config/rosamta/local.toml\n\ndone "
+        ));
+        let found = fixtures::find_result();
+        assert_eq!(
+            text(&Payload::Refs(&found)),
+            "\
+gitconfig
+  target   ~/.gitconfig
+  enabled  yes
+
+nvim  undetermined
+  target   ~/.config/nvim/init.lua
+  enabled  no
+"
+        );
+        let descriptions = fixtures::descriptions();
+        assert!(text(&Payload::Outputs(&descriptions)).contains(
+            "  source   template ~/.local/share/rosamta/templates/gitconfig.j2\n  \
+             fields   git.email\n  modules  theme\n"
+        ));
+    }
+
+    #[test]
+    fn values_never_print_control_characters() {
+        assert_eq!(
+            raw_value(&RawValue::String("a\x1b[0m\n".into())),
+            "\"a\\u001B[0m\\n\""
+        );
+        assert_eq!(raw_value(&RawValue::Float(2.0)), "2.0");
+        assert_eq!(
+            field_value(&FieldValue::Color([0x1a, 0x1b, 0x26])),
+            "#1a1b26"
+        );
+    }
+
+    #[test]
+    fn field_types_describe_their_ranges() {
+        let list = FieldType::List {
+            items: Box::new(FieldType::Integer {
+                min: Some(0),
+                max: Some(255),
+            }),
+            min_items: Some(16),
+            max_items: Some(16),
+        };
+        assert_eq!(field_type(&list), "list<integer>");
+        assert_eq!(
+            field_range(&list).as_deref(),
+            Some("16 to 16 items; each 0 to 255")
+        );
+        let options = FieldType::Enum {
+            options: vec!["block".into(), "bar".into()],
+        };
+        assert_eq!(field_range(&options).as_deref(), Some("one of: block, bar"));
+        assert_eq!(field_range(&FieldType::String), None);
+    }
+}
