@@ -193,8 +193,9 @@ impl Effect {
 }
 
 /// `renameat2(RENAME_NOREPLACE)` or `renameatx_np(RENAME_EXCL)` (ASM-16).
-/// Where the file system lacks the flag, renames only after checking that
-/// the destination is free.
+/// Where the file system lacks the flag (`EINVAL`, `ENOTSUP`), renames only
+/// after checking that the destination is free; a move that is invalid for
+/// another reason fails again in `renameat`.
 fn rename_noreplace(
     from_dir: BorrowedFd<'_>,
     from: &str,
@@ -202,7 +203,7 @@ fn rename_noreplace(
     to: &str,
 ) -> Result<(), Errno> {
     match rustix::fs::renameat_with(from_dir, from, to_dir, to, RenameFlags::NOREPLACE) {
-        Err(e) if e != Errno::INVAL && sys::is_unsupported(e) => {
+        Err(e) if sys::is_unsupported(e) => {
             if sys::lstat_at(to_dir, to)?.is_some() {
                 return Err(Errno::EXIST);
             }
