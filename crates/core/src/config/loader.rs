@@ -36,6 +36,5 @@ pub(super) fn parse_manifest(
     origin: &Origin,
     diags: &mut Diagnostics,
 ) -> Checked<Manifest> {
-    let _ = (text, origin, diags);
-    todo!("§4.3 parse_manifest")
+    super::manifest::parse_manifest(text, origin, diags)
 }

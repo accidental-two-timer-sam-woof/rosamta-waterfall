@@ -245,7 +245,7 @@ pub(super) fn report_unknown_key(
     at: SourceLocation,
     allowed: &[&str],
     diags: &mut Diagnostics,
-) {
+) -> crate::diag::Reported {
     let allowed_list = allowed.join(", ");
     let mut diag = Diagnostic::new(
         codes::CONFIG_UNKNOWN_KEY,
@@ -256,7 +256,7 @@ pub(super) fn report_unknown_key(
     if !suggestions.is_empty() {
         diag = diag.with_hint(format!("did you mean {}?", suggestions.join(", ")));
     }
-    diags.error(diag);
+    diags.error(diag)
 }
 
 /// Returns candidate names close to `target` by Levenshtein edit distance,
