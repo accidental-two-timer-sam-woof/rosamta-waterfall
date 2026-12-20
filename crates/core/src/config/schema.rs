@@ -409,9 +409,91 @@ pub fn example(kind: FileKind) -> &'static str {
     }
 }
 
+/// Immediate key names allowed directly under `prefix` for `kind`, derived
+/// from [`keys`] in declaration order with duplicates removed.
+///
+/// For example, `allowed_keys(FileKind::Manifest, "outputs.<name>.")` returns
+/// `["template", "copy", "target", "ownership", "permissions", "takeover"]`.
+pub(super) fn allowed_keys(kind: FileKind, prefix: &str) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for doc in keys(kind) {
+        let Some(rest) = doc.key.strip_prefix(prefix) else {
+            continue;
+        };
+        let segment = rest.split('.').next().unwrap_or(rest);
+        let name = segment.strip_suffix("[]").unwrap_or(segment);
+        if !name.is_empty() && !name.starts_with('<') && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allowed_keys_are_derived_from_schema_docs() {
+        assert_eq!(allowed_keys(FileKind::Manifest, ""), ["outputs", "builtin"]);
+        assert_eq!(
+            allowed_keys(FileKind::Manifest, "outputs.<name>."),
+            [
+                "template",
+                "copy",
+                "target",
+                "ownership",
+                "permissions",
+                "takeover"
+            ]
+        );
+        assert_eq!(
+            allowed_keys(FileKind::Manifest, "builtin.<name>."),
+            [
+                "template",
+                "copy",
+                "target",
+                "ownership",
+                "permissions",
+                "takeover",
+                "removed"
+            ]
+        );
+        assert_eq!(
+            allowed_keys(FileKind::Manifest, "outputs.<name>.target."),
+            ["linux", "macos", "windows"]
+        );
+        assert_eq!(allowed_keys(FileKind::Module, ""), ["modules", "values"]);
+        assert_eq!(
+            allowed_keys(FileKind::Module, "modules.<name>."),
+            ["version", "fields"]
+        );
+        assert_eq!(
+            allowed_keys(FileKind::Module, "modules.<name>.fields.<field>."),
+            [
+                "type",
+                "required",
+                "description",
+                "min",
+                "max",
+                "options",
+                "items",
+                "min_items",
+                "max_items",
+                "keys",
+                "values"
+            ]
+        );
+        assert_eq!(allowed_keys(FileKind::Profile, ""), ["rules"]);
+        assert_eq!(
+            allowed_keys(FileKind::Profile, "rules[]."),
+            ["id", "os", "hostname", "tags", "enable", "values"]
+        );
+        assert_eq!(
+            allowed_keys(FileKind::Local, ""),
+            ["source", "tags", "values"]
+        );
+    }
 
     #[test]
     fn every_file_kind_has_non_empty_keys_and_example() {
