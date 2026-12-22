@@ -137,6 +137,18 @@ pub(super) fn finish(journal: Journal<'_>, diags: &mut Diagnostics) {
     clean_batch(journal.bound, &journal.dir, &journal.staged, diags);
 }
 
+/// Whether the entry's parent directory, or one of its ancestors, is no longer
+/// a directory, as when rollback restores a file this batch had replaced with
+/// one. The temporary file went with it and counts as cleaned (§4.13). `err.at`
+/// at the temporary path itself does not match.
+fn parent_is_now_a_file(entry: &Entry, err: &FsError) -> bool {
+    matches!(err.kind, FsErrorKind::NotRegular(_))
+        && entry
+            .parent
+            .as_ref()
+            .is_some_and(|parent| parent.starts_with(&err.at))
+}
+
 /// Removes the registered temporary files, then the batch directory when
 /// none remain (§4.13). Returns whether the directory is gone.
 fn clean_batch(
@@ -148,6 +160,9 @@ fn clean_batch(
     let mut remaining = false;
     for entry in entries {
         if let Err(err) = bound.remove_temp(entry.parent.as_ref(), &entry.dir_id, &entry.name) {
+            if parent_is_now_a_file(entry, &err) {
+                continue;
+            }
             remaining = true;
             cleanup_warning(
                 diags,
