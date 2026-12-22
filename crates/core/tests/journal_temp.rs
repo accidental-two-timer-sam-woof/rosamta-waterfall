@@ -226,6 +226,64 @@ fn a_temp_in_a_replaced_directory_is_kept() {
 }
 
 #[test]
+fn a_temp_under_a_path_that_became_a_file_counts_as_cleaned() {
+    let fs = MemFs::new();
+    fs.mkdir(".d");
+    fs.mkdir(".a/b");
+    let lock = lock(&fs);
+    let bound = lock.bind(&fs).unwrap();
+    let mut journal = TempJournal::open(&bound, &p(STATE), "add").unwrap();
+    let near = journal.stage(&p(".d/x")).unwrap();
+    let deep = journal.stage(&p(".a/b/y")).unwrap();
+    fs.write_file(near.at().as_str(), b"partial");
+    fs.write_file(deep.at().as_str(), b"partial");
+    fs.remove(".d");
+    fs.write_file(".d", b"file d");
+    fs.remove(".a");
+    fs.write_file(".a", b"file a");
+    let mut diags = Diagnostics::new();
+    journal.finish(&mut diags);
+    assert!(diags.is_empty(), "{:?}", codes_of(&diags));
+    assert_eq!(fs.kind(&format!("{TXN}/add")), None);
+    assert_eq!(fs.read(".d").unwrap(), b"file d");
+    assert_eq!(fs.read(".a").unwrap(), b"file a");
+}
+
+#[test]
+fn a_stale_batch_under_a_path_that_became_a_file_is_cleaned() {
+    let fs = MemFs::new();
+    fs.mkdir(".d");
+    stopped_run(&fs, "op", &[".d/x"]);
+    fs.remove(".d");
+    fs.write_file(".d", b"file d");
+    let lock = lock(&fs);
+    let bound = lock.bind(&fs).unwrap();
+    let mut diags = Diagnostics::new();
+    TempJournal::clean_stale(&bound, &host(), &mut diags);
+    assert_eq!(codes_of(&diags), vec![codes::APPLY_STALE_BATCH]);
+    assert_eq!(fs.kind(&format!("{TXN}/op")), None);
+    assert_eq!(fs.read(".d").unwrap(), b"file d");
+}
+
+#[test]
+fn a_temp_under_a_symlinked_parent_keeps_the_batch() {
+    let fs = MemFs::new();
+    fs.mkdir(".d");
+    fs.mkdir("elsewhere");
+    let temps = stopped_run(&fs, "op", &[".d/x"]);
+    fs.rename(temps[0].as_str(), "elsewhere/kept");
+    fs.remove(".d");
+    fs.symlink(".d", "elsewhere");
+    let lock = lock(&fs);
+    let bound = lock.bind(&fs).unwrap();
+    let mut diags = Diagnostics::new();
+    TempJournal::clean_stale(&bound, &host(), &mut diags);
+    assert!(diags.contains(codes::APPLY_CLEANUP));
+    assert!(fs.read(&format!("{TXN}/op/journal")).is_some());
+    assert!(fs.read("elsewhere/kept").is_some());
+}
+
+#[test]
 fn nothing_to_clean_reports_nothing() {
     let fs = MemFs::new();
     let mut diags = Diagnostics::new();
