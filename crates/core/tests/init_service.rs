@@ -418,7 +418,19 @@ fn init_with_repo_apply_failure_does_not_rollback_init() {
     };
 
     let mut diags = Diagnostics::new();
-    assert!(svc.initialize(&write_lock, &req, &mut diags).is_err());
+    let res = svc
+        .initialize(&write_lock, &req, &mut diags)
+        .expect("init result survives a failed first apply");
+    assert!(res.apply.is_none());
+    assert!(res.source_created);
+    assert_eq!(res.source, p(DEFAULT_SOURCE));
+    assert_eq!(
+        res.changes,
+        vec![FileChange {
+            at: p(DEFAULT_LOCAL),
+            kind: ChangeKind::Created,
+        }]
+    );
     assert!(diags.contains(codes::CONFIG_MISSING_MANIFEST));
     // Initialization itself is preserved.
     assert_eq!(fs.kind(DEFAULT_MANIFEST), Some(EntryKind::Regular));

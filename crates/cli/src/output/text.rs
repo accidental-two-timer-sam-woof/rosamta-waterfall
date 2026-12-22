@@ -845,6 +845,16 @@ gitconfig
         assert!(out.starts_with(
             "~/.local/share/rosamta  created\n  created  ~/.config/rosamta/local.toml\n\ndone "
         ));
+        let rejected = text(&Payload::Init {
+            result: &init,
+            apply: Some(ApplyView::Rejected(
+                rosamta_core::apply::ApplyOutcome::PreflightFailed,
+            )),
+        });
+        assert_eq!(
+            rejected,
+            "~/.local/share/rosamta  created\n  created  ~/.config/rosamta/local.toml\n"
+        );
         let found = fixtures::find_result();
         assert_eq!(
             text(&Payload::Refs(&found)),

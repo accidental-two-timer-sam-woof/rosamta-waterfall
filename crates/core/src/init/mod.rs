@@ -70,5 +70,7 @@ pub struct InitializationResult {
     pub source_created: bool,
     /// Files created or modified: the manifest and the local settings.
     pub changes: Vec<FileChange>,
+    /// `None` when no first apply was requested, or when it returned `Err`
+    /// (the errors are in `Diagnostics`; §9.7).
     pub apply: Option<ApplyReport>,
 }

@@ -113,13 +113,13 @@ pub(super) fn initialize(
     }
 
     // Step 6: first apply when both `repo` and `apply` were given.
-    // Failure here does not roll back initialization (03 S6).
+    // Failure here does not roll back initialization (03 S6, §9.7): the errors
+    // stay in `diags` and the result is still returned with `apply: None`.
     let apply = match (&req.repo, &req.apply) {
-        (Some(_), Some(apply_req)) => Some(
-            service
-                .apply
-                .apply_with_layout(lock, &layout, apply_req, diags)?,
-        ),
+        (Some(_), Some(apply_req)) => service
+            .apply
+            .apply_with_layout(lock, &layout, apply_req, diags)
+            .ok(),
         _ => None,
     };
 
