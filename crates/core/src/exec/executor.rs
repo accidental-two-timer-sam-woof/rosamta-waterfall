@@ -15,10 +15,46 @@ use crate::ports::{
     NewMode, Observation, OpKind, OpOutcome, PersistentId, Source, StaleWhat, SyncHook, SyncPoint,
     Version, WriteLock,
 };
-use crate::recovery::{Done, RecoveryFailureKind, RecoveryManager, RecoveryReport, StateRecovery};
+use crate::recovery::{
+    Done, RecoveryFailure, RecoveryFailureKind, RecoveryManager, RecoveryReport, StateRecovery,
+};
 use crate::state::{ManagedOutputRecord, StateFile};
 
 type ExecResult<T> = Result<T, Box<ExecError>>;
+
+/// An operation that took effect but failed before it could be recorded
+/// (`Applied::Yes`), so rollback cannot undo it.
+enum Unrecovered {
+    State(RecoveryFailureKind),
+    Target(RecoveryFailure),
+}
+
+/// Why rollback cannot undo `err`; `None` unless the operation took effect.
+fn unrecovered_reason(err: &FsError) -> Option<RecoveryFailureKind> {
+    (err.applied == Applied::Yes).then(|| match &err.kind {
+        FsErrorKind::Stale(_) => RecoveryFailureKind::Changed,
+        _ => RecoveryFailureKind::Fs(err.clone()),
+    })
+}
+
+/// Turns a failed operation on `at` into an item error, remembering it in
+/// `unrecovered` when the operation took effect and cannot be undone.
+fn op_error(
+    idx: usize,
+    unrecovered: &mut Option<RecoveryFailure>,
+    at: &HomePath,
+    backup: Option<&HomePath>,
+    err: FsError,
+) -> Box<ExecError> {
+    if let Some(reason) = unrecovered_reason(&err) {
+        *unrecovered = Some(RecoveryFailure {
+            at: at.clone(),
+            reason,
+            backup: backup.cloned(),
+        });
+    }
+    item_fs_error(idx, err)
+}
 
 /// What Step 2 did for one plan item, needed for Steps 3–5 and rollback
 /// status mapping.
@@ -123,11 +159,21 @@ pub(super) fn execute(
     let mut created_dirs: BTreeMap<HomePath, Observation> = BTreeMap::new();
 
     for (idx, item) in items.iter().enumerate() {
-        let outcome = run_item(executor, &bound, rm.as_mut(), item, idx, &mut created_dirs);
+        let mut unrecovered = None;
+        let outcome = run_item(
+            executor,
+            &bound,
+            rm.as_mut(),
+            item,
+            idx,
+            &mut created_dirs,
+            &mut unrecovered,
+        );
         match outcome {
             Ok(done_item) => executed.push(done_item),
             Err(error) => {
-                return rollback_and_report(items, &executed, rm, *error, None, diags);
+                let unrecovered = unrecovered.map(Unrecovered::Target);
+                return rollback_and_report(items, &executed, rm, *error, unrecovered, diags);
             }
         }
     }
@@ -191,12 +237,9 @@ pub(super) fn execute(
                 committed_state_obs = Some(committed.observation);
             }
             Err(err) => {
-                let applied_override = (err.applied == Applied::Yes).then(|| match &err.kind {
-                    FsErrorKind::Stale(_) => RecoveryFailureKind::Changed,
-                    _ => RecoveryFailureKind::Fs(err.clone()),
-                });
+                let unrecovered = unrecovered_reason(&err).map(Unrecovered::State);
                 let error = state_commit_error(err, &state_path);
-                return rollback_and_report(items, &executed, rm, error, applied_override, diags);
+                return rollback_and_report(items, &executed, rm, error, unrecovered, diags);
             }
         }
     }
@@ -295,6 +338,7 @@ fn run_item(
     item: &PlanItem,
     idx: usize,
     created_dirs: &mut BTreeMap<HomePath, Observation>,
+    unrecovered: &mut Option<RecoveryFailure>,
 ) -> ExecResult<ExecutedItem> {
     if let Disposition::Retain(reason) = item.disposition {
         return Ok(ExecutedItem::Retained(reason));
@@ -315,19 +359,27 @@ fn run_item(
         }),
         Action::Create => {
             let rm = require_rm(rm, idx, &item.target)?;
-            run_create(bound, executor.sync, rm, item, idx, created_dirs)
+            run_create(
+                bound,
+                executor.sync,
+                rm,
+                item,
+                idx,
+                created_dirs,
+                unrecovered,
+            )
         }
         Action::Update => {
             let rm = require_rm(rm, idx, &item.target)?;
             if item.disposition == Disposition::Takeover {
-                run_takeover(executor, bound, rm, item, idx)
+                run_takeover(executor, bound, rm, item, idx, unrecovered)
             } else {
-                run_update(bound, executor.sync, rm, item, idx)
+                run_update(bound, executor.sync, rm, item, idx, unrecovered)
             }
         }
         Action::Delete => {
             let rm = require_rm(rm, idx, &item.target)?;
-            run_delete(bound, executor.sync, rm, item, idx)
+            run_delete(bound, executor.sync, rm, item, idx, unrecovered)
         }
     }
 }
@@ -339,6 +391,7 @@ fn run_create(
     item: &PlanItem,
     idx: usize,
     created_dirs: &mut BTreeMap<HomePath, Observation>,
+    unrecovered: &mut Option<RecoveryFailure>,
 ) -> ExecResult<ExecutedItem> {
     let desired = item
         .desired
@@ -373,7 +426,7 @@ fn run_create(
             OpKind::CreateDir,
             dir_path,
         )
-        .map_err(|e| item_fs_error(idx, e))?;
+        .map_err(|e| op_error(idx, unrecovered, dir_path, None, e))?;
         let dir_obs = outcome.result;
         let dir_id = dir_obs
             .id()
@@ -410,7 +463,7 @@ fn run_create(
         OpKind::Create,
         &item.target,
     )
-    .map_err(|e| item_fs_error(idx, e))?;
+    .map_err(|e| op_error(idx, unrecovered, &item.target, None, e))?;
 
     rm.record(Done::Created {
         result: outcome.result.clone(),
@@ -436,6 +489,7 @@ fn run_update(
     rm: &mut RecoveryManager<'_>,
     item: &PlanItem,
     idx: usize,
+    unrecovered: &mut Option<RecoveryFailure>,
 ) -> ExecResult<ExecutedItem> {
     let desired = item
         .desired
@@ -461,7 +515,7 @@ fn run_update(
             OpKind::SetMode,
             &item.target,
         )
-        .map_err(|e| item_fs_error(idx, e))?;
+        .map_err(|e| op_error(idx, unrecovered, &item.target, None, e))?;
         rm.record(Done::ModeChanged {
             result: outcome.result.clone(),
             snapshot,
@@ -496,7 +550,7 @@ fn run_update(
         OpKind::Replace,
         &item.target,
     )
-    .map_err(|e| item_fs_error(idx, e))?;
+    .map_err(|e| op_error(idx, unrecovered, &item.target, None, e))?;
 
     rm.record(Done::Replaced {
         result: outcome.result.clone(),
@@ -524,6 +578,7 @@ fn run_takeover(
     rm: &mut RecoveryManager<'_>,
     item: &PlanItem,
     idx: usize,
+    unrecovered: &mut Option<RecoveryFailure>,
 ) -> ExecResult<ExecutedItem> {
     let desired = item
         .desired
@@ -571,7 +626,7 @@ fn run_takeover(
             OpKind::Replace,
             &item.target,
         )
-        .map_err(|e| item_fs_error(idx, e))?;
+        .map_err(|e| op_error(idx, unrecovered, &item.target, Some(&backup_path), e))?;
 
         rm.record(Done::LinkTakenOver {
             result: outcome.result.clone(),
@@ -633,7 +688,7 @@ fn run_takeover(
             OpKind::SetMode,
             &item.target,
         )
-        .map_err(|e| item_fs_error(idx, e))?;
+        .map_err(|e| op_error(idx, unrecovered, &item.target, Some(&backup_path), e))?;
         rm.record(Done::ModeChanged {
             result: outcome.result.clone(),
             snapshot,
@@ -665,7 +720,7 @@ fn run_takeover(
         OpKind::Replace,
         &item.target,
     )
-    .map_err(|e| item_fs_error(idx, e))?;
+    .map_err(|e| op_error(idx, unrecovered, &item.target, Some(&backup_path), e))?;
 
     rm.record(Done::Replaced {
         result: outcome.result.clone(),
@@ -693,6 +748,7 @@ fn run_delete(
     rm: &mut RecoveryManager<'_>,
     item: &PlanItem,
     idx: usize,
+    unrecovered: &mut Option<RecoveryFailure>,
 ) -> ExecResult<ExecutedItem> {
     let snapshot = rm
         .capture(&item.observation, true)
@@ -710,7 +766,7 @@ fn run_delete(
         OpKind::Delete,
         &item.target,
     )
-    .map_err(|e| item_fs_error(idx, e))?;
+    .map_err(|e| op_error(idx, unrecovered, &item.target, None, e))?;
 
     rm.record(Done::Deleted {
         parent: outcome.result.clone(),
@@ -1019,14 +1075,22 @@ fn rollback_and_report(
     executed: &[ExecutedItem],
     rm: Option<RecoveryManager<'_>>,
     error: ExecError,
-    state_recovery_override: Option<RecoveryFailureKind>,
+    unrecovered: Option<Unrecovered>,
     diags: &mut Diagnostics,
 ) -> ApplyReport {
     let batch = rm.as_ref().map(|r| r.batch().clone());
     let recovery = rm.map(|rm| {
         let mut report = rm.rollback(diags);
-        if let Some(reason) = state_recovery_override {
-            report.state = StateRecovery::NotRestored(reason);
+        match unrecovered {
+            Some(Unrecovered::State(reason)) => {
+                report.state = StateRecovery::NotRestored(reason);
+            }
+            Some(Unrecovered::Target(failure))
+                if !report.failures.iter().any(|f| f.at == failure.at) =>
+            {
+                report.failures.push(failure);
+            }
+            Some(Unrecovered::Target(_)) | None => {}
         }
         report
     });
