@@ -144,6 +144,7 @@ pub(super) fn execute(
         &executed,
         &state_path,
         &state_base.observation,
+        &created_dirs,
     ) {
         return rollback_and_report(items, &executed, rm, *error, None, diags);
     }
@@ -215,6 +216,7 @@ pub(super) fn execute(
         &executed,
         &state_path,
         expected_state,
+        &created_dirs,
     ) {
         return rollback_and_report(items, &executed, rm, *error, None, diags);
     }
@@ -802,6 +804,7 @@ fn recheck_all(
     executed: &[ExecutedItem],
     state_path: &HomePath,
     expected_state: &Observation,
+    created_dirs: &BTreeMap<HomePath, Observation>,
 ) -> ExecResult<()> {
     for (idx, (item, exec)) in items.iter().zip(executed).enumerate() {
         match exec {
@@ -812,7 +815,7 @@ fn recheck_all(
                 recheck_written(fs, idx, &item.target, result, *written)?;
             }
             ExecutedItem::Deleted { result } => {
-                recheck_deleted(fs, idx, &item.target, result)?;
+                recheck_deleted(fs, idx, &item.target, result, created_dirs)?;
             }
             ExecutedItem::Unchanged => {
                 recheck_unchanged(fs, idx, item)?;
@@ -849,17 +852,25 @@ fn recheck_written(
     Ok(())
 }
 
+/// A deleted path may now hold a directory this batch created for a later item
+/// (§4.12), matched by identity because path spelling can differ on
+/// case-insensitive filesystems. Anything else there is `Occupied`.
 fn recheck_deleted(
     fs: &dyn FsObserve,
     idx: usize,
     target: &HomePath,
     expected: &Observation,
+    created_dirs: &BTreeMap<HomePath, Observation>,
 ) -> ExecResult<()> {
     let now = fs
         .inspect(target, Content::Discard)
         .map_err(|e| item_fs_error(idx, e))?
         .observation;
-    if now.kind().is_some() {
+    let is_batch_dir = now.kind() == Some(EntryKind::Directory)
+        && now
+            .id()
+            .is_some_and(|id| created_dirs.values().any(|o| o.id() == Some(id)));
+    if now.kind().is_some() && !is_batch_dir {
         return Err(stale_item(idx, target, StaleWhat::Occupied));
     }
     if now.parents != expected.parents {

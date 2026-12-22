@@ -795,6 +795,47 @@ fn target_changed_before_recheck_and_before_completion_rolls_back_including_stat
 }
 
 #[test]
+fn delete_item_whose_path_gets_a_foreign_directory_fails_as_occupied() {
+    let fs = MemFs::new();
+    let l = layout();
+    fs.write_file(".old", b"old");
+    let rec = record_for(
+        &fs,
+        "old",
+        ".old",
+        meta(b"old", None),
+        meta(b"old", None),
+        false,
+    );
+    seed_state(&fs, &l, [rec.clone()]);
+    let lk = lock(&fs, &l);
+    let state = load_state(&fs, &l);
+    let items = vec![
+        PlanItem::builder(name("old"), obs(&fs, ".old"))
+            .action(Action::Delete)
+            .disposition(Disposition::Proceed)
+            .record_before(rec)
+            .record(RecordChange::Remove)
+            .build(),
+    ];
+    // Someone else, not this batch, puts a directory where the file was.
+    let script = SyncScript::new();
+    script.on(SyncPoint::BeforeRecheck, OpKind::StateCommit, None, || {
+        fs.mkdir(".old");
+    });
+    let plan = ApprovedPlan::for_tests(ApplyPlan::for_tests(items, state, false));
+    let store = StateStore::new(&fs, &l, &script);
+    let exec = Executor::new(&fs, &l, &script, &store);
+    let report = exec.execute(&lk, plan, started(), &mut Diagnostics::new());
+
+    assert!(matches!(
+        report.failure.as_ref().unwrap().kind,
+        ExecErrorKind::Stale(StaleWhat::Occupied)
+    ));
+    assert_eq!(fs.kind(".old"), Some(EntryKind::Directory));
+}
+
+#[test]
 fn forget_pending_retained_items_leave_target_and_record_untouched() {
     let fs = MemFs::new();
     let l = layout();
