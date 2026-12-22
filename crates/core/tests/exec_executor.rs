@@ -4,7 +4,9 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rosamta_core::diag::Diagnostics;
-use rosamta_core::exec::{ApplyOutcome, ApprovedPlan, ExecErrorKind, Executor, ItemStatus};
+use rosamta_core::exec::{
+    ApplyOutcome, ApplyReport, ApprovedPlan, ExecErrorKind, Executor, ItemStatus,
+};
 use rosamta_core::layout::Layout;
 use rosamta_core::name::{OutputName, Permissions};
 use rosamta_core::path::HomePath;
@@ -1164,4 +1166,218 @@ fn state_changed_before_completion_rolls_back_targets_and_reports_state_not_rest
         StateRecovery::NotRestored(RecoveryFailureKind::Changed)
     );
     assert_no_txn_leftovers(&fs);
+}
+
+// An operation that took effect and was then changed by someone else cannot be
+// undone: the target must be listed in the recovery report (FR-APL-004).
+
+/// Runs `items` with `race` firing between the execute and confirm steps of
+/// the `kind` operation on `at`.
+fn run_applied_race<'a>(
+    fs: &'a MemFs,
+    items: Vec<PlanItem>,
+    kind: OpKind,
+    at: &str,
+    race: impl Fn() + 'a,
+) -> ApplyReport {
+    let l = layout();
+    let lk = lock(fs, &l);
+    let state = load_state(fs, &l);
+    let script = SyncScript::new();
+    script.on(SyncPoint::AfterOperation, kind, Some(at), race);
+    let plan = ApprovedPlan::for_tests(ApplyPlan::for_tests(items, state, false));
+    let store = StateStore::new(fs, &l, &script);
+    let exec = Executor::new(fs, &l, &script, &store);
+    exec.execute(&lk, plan, started(), &mut Diagnostics::new())
+}
+
+fn create_item(fs: &MemFs, out: &str, at: &str, d: &DesiredContent) -> PlanItem {
+    PlanItem::builder(name(out), obs(fs, at))
+        .action(Action::Create)
+        .disposition(Disposition::Proceed)
+        .desired(d.clone())
+        .record(RecordChange::Put {
+            observed: *d.metadata(),
+            desired: *d.metadata(),
+        })
+        .build()
+}
+
+fn update_item(
+    fs: &MemFs,
+    out: &str,
+    at: &str,
+    disposition: Disposition,
+    d: &DesiredContent,
+) -> PlanItem {
+    PlanItem::builder(name(out), obs(fs, at))
+        .action(Action::Update)
+        .disposition(disposition)
+        .desired(d.clone())
+        .record(RecordChange::Put {
+            observed: *d.metadata(),
+            desired: *d.metadata(),
+        })
+        .build()
+}
+
+fn assert_single_failure(report: &ApplyReport, at: &str) -> Option<HomePath> {
+    assert_eq!(report.outcome(), ApplyOutcome::RollbackFailed);
+    let rec = report.recovery.as_ref().unwrap();
+    assert_eq!(rec.failures.len(), 1, "{:?}", rec.failures);
+    assert_eq!(rec.failures[0].at, p(at));
+    rec.failures[0].backup.clone()
+}
+
+#[test]
+fn applied_update_changed_afterwards_is_listed_as_not_restored() {
+    let fs = MemFs::new();
+    let l = layout();
+    fs.write_file(".b", b"old");
+    let rec = record_for(
+        &fs,
+        "b",
+        ".b",
+        meta(b"old", None),
+        meta(b"old", None),
+        false,
+    );
+    seed_state(&fs, &l, [rec]);
+    let d = DesiredContent::for_tests(b"desired", None);
+    let items = vec![
+        create_item(&fs, "a", ".a", &d),
+        update_item(&fs, "b", ".b", Disposition::Proceed, &d),
+    ];
+    let report = run_applied_race(&fs, items, OpKind::Replace, ".b", || {
+        fs.remove(".b");
+        fs.write_file(".b", b"theirs");
+    });
+
+    assert_eq!(assert_single_failure(&report, ".b"), None);
+    assert_eq!(
+        report.recovery.as_ref().unwrap().failures[0].reason,
+        RecoveryFailureKind::Changed
+    );
+    assert_eq!(report.items[0].status, ItemStatus::Reverted);
+    assert_eq!(report.items[1].status, ItemStatus::Failed);
+    assert_eq!(fs.kind(".a"), None);
+    assert_eq!(fs.read(".b").as_deref(), Some(b"theirs".as_slice()));
+    assert_no_txn_leftovers(&fs);
+}
+
+#[test]
+fn applied_takeover_changed_afterwards_reports_the_backup() {
+    let fs = MemFs::new();
+    fs.write_file(".b", b"original");
+    let d = DesiredContent::for_tests(b"desired", None);
+    let items = vec![update_item(&fs, "b", ".b", Disposition::Takeover, &d)];
+    let report = run_applied_race(&fs, items, OpKind::Replace, ".b", || {
+        fs.remove(".b");
+        fs.write_file(".b", b"theirs");
+    });
+
+    let backup = assert_single_failure(&report, ".b");
+    let expected = p(&format!("{BACKUPS}/{BATCH}/.b"));
+    assert_eq!(backup.as_ref(), Some(&expected));
+    assert_eq!(
+        report.recovery.as_ref().unwrap().failures[0].reason,
+        RecoveryFailureKind::Changed
+    );
+    assert_eq!(report.items[0].status, ItemStatus::Failed);
+    assert_eq!(
+        fs.read(expected.as_str()).as_deref(),
+        Some(b"original".as_slice())
+    );
+    assert_eq!(fs.read(".b").as_deref(), Some(b"theirs".as_slice()));
+    assert_no_txn_leftovers(&fs);
+}
+
+#[test]
+fn applied_create_delete_set_mode_and_create_dir_changed_afterwards_are_listed() {
+    let d = DesiredContent::for_tests(b"desired", None);
+
+    // Create.
+    let fs = MemFs::new();
+    let items = vec![create_item(&fs, "a", ".a", &d)];
+    let report = run_applied_race(&fs, items, OpKind::Create, ".a", || {
+        fs.remove(".a");
+        fs.write_file(".a", b"theirs");
+    });
+    assert_eq!(assert_single_failure(&report, ".a"), None);
+    assert_eq!(fs.read(".a").as_deref(), Some(b"theirs".as_slice()));
+
+    // Delete: someone writes a new file at the path after the delete.
+    let fs = MemFs::new();
+    let l = layout();
+    fs.write_file(".old", b"old");
+    let rec = record_for(
+        &fs,
+        "old",
+        ".old",
+        meta(b"old", None),
+        meta(b"old", None),
+        false,
+    );
+    seed_state(&fs, &l, [rec.clone()]);
+    let items = vec![
+        PlanItem::builder(name("old"), obs(&fs, ".old"))
+            .action(Action::Delete)
+            .disposition(Disposition::Proceed)
+            .record_before(rec)
+            .record(RecordChange::Remove)
+            .build(),
+    ];
+    let report = run_applied_race(&fs, items, OpKind::Delete, ".old", || {
+        fs.write_file(".old", b"new");
+    });
+    assert_eq!(assert_single_failure(&report, ".old"), None);
+    assert_eq!(fs.read(".old").as_deref(), Some(b"new".as_slice()));
+
+    // Set mode: same content, different mode; someone changes the file after.
+    let fs = MemFs::new();
+    let l = layout();
+    fs.write_file_mode(".m", b"same", 0o644);
+    let rec = record_for(
+        &fs,
+        "m",
+        ".m",
+        meta(b"same", Some(0o644)),
+        meta(b"same", Some(0o644)),
+        false,
+    );
+    seed_state(&fs, &l, [rec]);
+    let dm = DesiredContent::for_tests(b"same", Some(perm(0o600)));
+    let items = vec![update_item(&fs, "m", ".m", Disposition::Proceed, &dm)];
+    let report = run_applied_race(&fs, items, OpKind::SetMode, ".m", || {
+        fs.remove(".m");
+        fs.write_file(".m", b"theirs");
+    });
+    assert_eq!(assert_single_failure(&report, ".m"), None);
+    assert_eq!(fs.read(".m").as_deref(), Some(b"theirs".as_slice()));
+
+    // Create dir: someone swaps the new directory for another one.
+    let fs = MemFs::new();
+    let items = vec![create_item(&fs, "x", ".d/x", &d)];
+    let report = run_applied_race(&fs, items, OpKind::CreateDir, ".d", || {
+        fs.remove(".d");
+        fs.mkdir(".d");
+    });
+    assert_single_failure(&report, ".d");
+    assert_eq!(fs.kind(".d"), Some(EntryKind::Directory));
+}
+
+#[test]
+fn undone_operation_still_counts_as_rolled_back() {
+    let fs = MemFs::new();
+    fs.mkdir(".config");
+    let d = DesiredContent::for_tests(b"desired", None);
+    let items = vec![create_item(&fs, "x", ".config/x.conf", &d)];
+    let report = run_applied_race(&fs, items, OpKind::Create, ".config/x.conf", || {
+        fs.rename(".config", ".config-moved");
+        fs.mkdir(".config");
+    });
+
+    assert_eq!(report.outcome(), ApplyOutcome::RolledBack);
+    assert!(report.recovery.as_ref().unwrap().failures.is_empty());
+    assert_eq!(fs.kind(".config-moved/x.conf"), None);
 }
