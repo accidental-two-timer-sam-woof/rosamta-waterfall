@@ -166,8 +166,10 @@ fn remove_tree_keeps_entries_outside_the_listing() {
 
     // After listing: a new file, and a file replaced by another.
     fx.put_file("stage/a/b/late", b"3");
-    fs::remove_file(fx.path("stage/top")).unwrap();
-    fx.put_file("stage/top", b"4");
+    // Both files exist before the rename, so the new one cannot get the inode
+    // number of the old one (ASM-04).
+    fx.put_file("stage/new", b"4");
+    fx.put_rename("stage/new", "stage/top");
 
     let lock = lock(fs);
     let bound = lock.bind(fs).unwrap();
