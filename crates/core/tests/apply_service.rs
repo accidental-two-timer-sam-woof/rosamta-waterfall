@@ -10,7 +10,7 @@ use rosamta_core::exec::ItemStatus;
 use rosamta_core::host::{HostContext, Platform};
 use rosamta_core::layout::Layout;
 use rosamta_core::plan::{Action, Choices, Disposition, DriftChoice, RetainReason, Selector};
-use rosamta_core::ports::{NoSync, OpKind, SyncPoint, WriteLock};
+use rosamta_core::ports::{EntryKind, NoSync, OpKind, SyncPoint, WriteLock};
 use rosamta_testkit::{MemFs, RecordingFs, SyncScript};
 
 const SOURCE_DIR: &str = ".local/share/rosamta";
@@ -111,6 +111,67 @@ fn first_apply_creates_files_and_state_and_second_apply_is_unchanged() {
     assert_eq!(report2.items.len(), 2);
     assert!(report2.items.iter().all(|i| i.action == Action::Unchanged));
     assert!(report2.items.iter().all(|i| i.status == ItemStatus::Done));
+}
+
+/// Writes a source directory whose only output copies `content` to `target`,
+/// replacing the manifest and profile already there.
+fn seed_single_copy(fs: &MemFs, output: &str, target: &str, content: &[u8]) {
+    fs.write_file(
+        &format!("{SOURCE_DIR}/manifest.toml"),
+        format!("[outputs.{output}]\ncopy = \"files/{output}.txt\"\ntarget.linux = \"{target}\"\n")
+            .as_bytes(),
+    );
+    fs.write_file(
+        &format!("{SOURCE_DIR}/profile.toml"),
+        format!("[[rules]]\nid = \"base\"\nenable = [\"{output}\"]\n").as_bytes(),
+    );
+    fs.write_file(&format!("{SOURCE_DIR}/files/{output}.txt"), content);
+}
+
+/// A file output is replaced by an output below the same path: the old file is
+/// deleted, then its path becomes a directory (§4.12). `remove_by_hand` removes
+/// the old file before the second apply.
+fn file_replaced_by_directory_child(remove_by_hand: bool) {
+    let fs = MemFs::new();
+    seed_single_copy(&fs, "foo", "~/.config/foo", b"old\n");
+    let host = host();
+    let service = ApplyService::new(&fs, &host, &NoSync);
+    let lock = acquire_lock(&fs);
+    let mut diags = Diagnostics::new();
+    let report = service.apply(&lock, &default_req(), &mut diags).unwrap();
+    assert_eq!(report.outcome(), ApplyOutcome::Completed, "{diags:?}");
+    assert_eq!(fs.read(".config/foo").as_deref(), Some(b"old\n".as_slice()));
+
+    if remove_by_hand {
+        fs.remove(".config/foo");
+    }
+    seed_single_copy(&fs, "foobar", "~/.config/foo/bar.conf", b"new\n");
+
+    let mut diags = Diagnostics::new();
+    let report = service.apply(&lock, &default_req(), &mut diags).unwrap();
+    assert!(!diags.has_errors(), "{diags:?}");
+    assert_eq!(report.outcome(), ApplyOutcome::Completed);
+    assert!(report.items.iter().all(|i| i.status == ItemStatus::Done));
+    assert_eq!(fs.kind(".config/foo"), Some(EntryKind::Directory));
+    assert_eq!(
+        fs.read(".config/foo/bar.conf").as_deref(),
+        Some(b"new\n".as_slice())
+    );
+
+    let mut diags = Diagnostics::new();
+    let report = service.apply(&lock, &default_req(), &mut diags).unwrap();
+    assert_eq!(report.outcome(), ApplyOutcome::Completed);
+    assert!(report.items.iter().all(|i| i.action == Action::Unchanged));
+}
+
+#[test]
+fn file_output_replaced_by_output_inside_same_path_completes() {
+    file_replaced_by_directory_child(false);
+}
+
+#[test]
+fn file_output_removed_by_hand_then_replaced_by_child_output_completes() {
+    file_replaced_by_directory_child(true);
 }
 
 #[test]
