@@ -148,6 +148,9 @@ mod tests {
             "/tmp/local-repo",
             "http://insecure.example/repo.git",
             "a@b/c:d",
+            ".git@host:r.git",
+            "git@host::r.git",
+            "https://github.com/",
             // Credentials, userinfo, query, and fragment
             "https://ghp_secret@github.com/org/r.git",
             "https://u:ghp_secret@github.com/org/r.git",
@@ -160,10 +163,15 @@ mod tests {
             "ssh://-oProxyCommand=x@host/r",
             "ssh://-oProxyCommand=evil/repo",
             "-oProxyCommand=x@host:r.git",
+            "git@-oProxyCommand=x:r.git",
+            "git@:r.git",
             "ssh://git@host:abc/r",
+            "ssh://git@host:+22/r",
             "ssh://git@host:0/r",
             "ssh://git@host:70000/r",
             "https://github.com/a/b\n--upload-pack=evil",
+            "https://github.com/a/b c",
+            "https://github.com/a/b\0c",
         ];
         for raw in invalid {
             assert!(
@@ -180,6 +188,7 @@ mod tests {
         for raw in valid {
             let parsed = raw.parse::<RepoUrl>().expect("expected valid RepoUrl");
             assert_eq!(format!("{parsed}"), raw);
+            assert_eq!(parsed.as_str(), raw);
         }
     }
 }
