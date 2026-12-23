@@ -15,7 +15,7 @@ use crate::ports::{
     BoundFs, ChangeKind, Content, FileChange, FsErrorKind, Relation, StaleWhat, WriteLock,
     is_temp_name,
 };
-use crate::state::StateLoadResult;
+use crate::state::{LoadedState, StateFile, StateLoadResult};
 
 const ALL_PLATFORMS: [Platform; 3] = [Platform::Linux, Platform::Macos, Platform::Windows];
 
@@ -821,17 +821,14 @@ fn forget_write(
                 pending_state.put(rec);
             }
         }
-        let temp = match journal.stage(&state_path) {
-            Ok(temp) => temp,
-            Err(err) => return Err(io::report_write_error(&err, "state file temp", diags)),
-        };
-        current_state = match service
-            .state
-            .commit(bound, &current_state, &pending_state, temp)
-        {
-            Ok(next) => next,
-            Err(err) => return Err(io::report_write_error(&err, "state file", diags)),
-        };
+        current_state = commit_state(
+            service,
+            bound,
+            journal,
+            &current_state,
+            &pending_state,
+            diags,
+        )?;
         state_modified = true;
     }
 
@@ -869,16 +866,7 @@ fn forget_write(
         for target in matched_targets {
             final_state.remove(target);
         }
-        let temp = match journal.stage(&state_path) {
-            Ok(temp) => temp,
-            Err(err) => return Err(io::report_write_error(&err, "state file temp", diags)),
-        };
-        if let Err(err) = service
-            .state
-            .commit(bound, &current_state, &final_state, temp)
-        {
-            return Err(io::report_write_error(&err, "state file", diags));
-        }
+        commit_state(service, bound, journal, &current_state, &final_state, diags)?;
         state_modified = true;
     }
 
@@ -920,6 +908,23 @@ fn open_journal<'a>(
 ) -> Checked<TempJournal<'a>> {
     TempJournal::open(bound, service.layout.state(), op_id)
         .map_err(|err| io::report_write_error(&err, "temp journal", diags))
+}
+
+fn commit_state(
+    service: &ManifestService<'_>,
+    bound: &BoundFs<'_>,
+    journal: &mut TempJournal<'_>,
+    base: &LoadedState,
+    new: &StateFile,
+    diags: &mut Diagnostics,
+) -> Checked<LoadedState> {
+    let temp = journal
+        .stage(&service.state.path())
+        .map_err(|err| io::report_write_error(&err, "state file temp", diags))?;
+    service
+        .state
+        .commit(bound, base, new, temp)
+        .map_err(|err| io::report_write_error(&err, "state file", diags))
 }
 
 fn report_unknown_output(
