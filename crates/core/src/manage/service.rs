@@ -157,8 +157,9 @@ pub(super) fn add(
                         Diagnostic::new(
                             codes::MANAGE_NAME_TAKEN,
                             format!(
-                                "could not derive an unused output name from {:?} (tried up to -99)",
-                                base.as_str()
+                                "could not derive an unused output name from {:?} (tried up to -{})",
+                                base.as_str(),
+                                names::MAX_NAME_SUFFIX
                             ),
                         )
                         .with_hint("choose a name explicitly with --name"),
@@ -195,9 +196,10 @@ fn add_write(
     output_name: OutputName,
     diags: &mut Diagnostics,
 ) -> Checked<OperationResult> {
-    // Step 4: create copy under `files/` without overwriting, retrying up to -99.
+    // Step 4: create copy under `files/` without overwriting, retrying up to
+    // `MAX_NAME_SUFFIX`.
     let mut created_copy = None;
-    for attempt in 1..=99u32 {
+    for attempt in 1..=names::MAX_NAME_SUFFIX {
         let rel = match names::copy_rel_path(target, attempt) {
             Ok(rel) => rel,
             Err(err) => {
@@ -255,7 +257,10 @@ fn add_write(
         return Err(diags.error(
             Diagnostic::new(
                 codes::MANAGE_COPY_LOCATION,
-                format!("all copy locations for {target} are occupied (tried up to -99)"),
+                format!(
+                    "all copy locations for {target} are occupied (tried up to -{})",
+                    names::MAX_NAME_SUFFIX
+                ),
             )
             .with_subject(Subject::Path(target.clone())),
         ));
