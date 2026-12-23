@@ -17,7 +17,7 @@ use rosamta_core::diag::{
     Checked, Diagnostic, Diagnostics, Origin, SourceLocation, Subject, codes,
 };
 use rosamta_core::host::HostContext;
-use rosamta_core::init::{InitializationRequest, InitializationService};
+use rosamta_core::init::{InitializationRequest, InitializationResult, InitializationService};
 use rosamta_core::journal::TempJournal;
 use rosamta_core::layout::Layout;
 use rosamta_core::manage::{AddRequest, ManifestService, OperationResult};
@@ -277,39 +277,11 @@ fn init(env: &Env, emitter: &Emitter, args: InitArgs, mut diags: Diagnostics) ->
     let Ok((lock, state)) = env.lock(&mut diags) else {
         return fail(&diags);
     };
-    let source = match args.source.as_ref().map(|s| env.absolute(s)).transpose() {
-        Ok(source) => source,
-        Err(reason) => {
-            let arg = args.source.unwrap_or_default();
-            diags.error(
-                Diagnostic::new(
-                    codes::INIT_LAYOUT,
-                    format!(
-                        "cannot resolve --source {}: {reason}",
-                        arg.to_string_lossy()
-                    ),
-                )
-                .with_primary(SourceLocation::new(args::argument_origin("--source", &arg))),
-            );
-            return fail(&diags);
-        }
+    let Ok(source) = init_source(env, args.source.as_ref(), &mut diags) else {
+        return fail(&diags);
     };
-    // Without a repository nothing is applied, and clap rejects the
-    // handling options then (§9.2).
-    let apply_req = match &args.repo {
-        Some(_) if !args.no_apply => {
-            let Ok(choices) =
-                args::choices(&args.choices, &env.host, env.cwd.as_deref(), &mut diags)
-            else {
-                return fail(&diags);
-            };
-            Some(ApplyRequest {
-                choices,
-                diff: false,
-                started_at: env.now,
-            })
-        }
-        _ => None,
+    let Ok(apply_req) = init_apply_request(env, &args, &mut diags) else {
+        return fail(&diags);
     };
 
     let hooks = state.join("git-hooks").unwrap_or(state);
@@ -336,13 +308,64 @@ fn init(env: &Env, emitter: &Emitter, args: InitArgs, mut diags: Diagnostics) ->
     let Ok(result) = &result else {
         return fail(&diags);
     };
+    finish_init(env, emitter, result, req.apply.is_some(), diags)
+}
+
+fn init_source(
+    env: &Env,
+    source: Option<&OsString>,
+    diags: &mut Diagnostics,
+) -> Checked<Option<PathBuf>> {
+    source
+        .map(|arg| {
+            env.absolute(arg).map_err(|reason| {
+                diags.error(
+                    Diagnostic::new(
+                        codes::INIT_LAYOUT,
+                        format!(
+                            "cannot resolve --source {}: {reason}",
+                            arg.to_string_lossy()
+                        ),
+                    )
+                    .with_primary(SourceLocation::new(args::argument_origin("--source", arg))),
+                )
+            })
+        })
+        .transpose()
+}
+
+fn init_apply_request(
+    env: &Env,
+    args: &InitArgs,
+    diags: &mut Diagnostics,
+) -> Checked<Option<ApplyRequest>> {
+    // Without a repository nothing is applied, and clap rejects the
+    // handling options then (§9.2).
+    if args.repo.is_none() || args.no_apply {
+        return Ok(None);
+    }
+    let choices = args::choices(&args.choices, &env.host, env.cwd.as_deref(), diags)?;
+    Ok(Some(ApplyRequest {
+        choices,
+        diff: false,
+        started_at: env.now,
+    }))
+}
+
+fn finish_init(
+    env: &Env,
+    emitter: &Emitter,
+    result: &InitializationResult,
+    apply_requested: bool,
+    mut diags: Diagnostics,
+) -> ExitCode {
     if let Some(report) = &result.apply {
         report_diagnostics(report, &mut diags);
     }
     let view = match &result.apply {
         Some(report) => Some(ApplyView::report(report)),
         // The first apply returned `Err`; its errors are in `diags`.
-        None if req.apply.is_some() => Some(ApplyView::Rejected(ApplyOutcome::rejected(&diags))),
+        None if apply_requested => Some(ApplyView::Rejected(ApplyOutcome::rejected(&diags))),
         None => None,
     };
     let code = match view {
