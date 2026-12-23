@@ -5,6 +5,10 @@ use crate::config::Manifest;
 use crate::name::OutputName;
 use crate::path::{HomePath, PathSyntaxError, SourceRelPath};
 
+/// The last `-<n>` suffix tried for a taken output name or copy location
+/// (§4.8, §5.4).
+pub(super) const MAX_NAME_SUFFIX: u32 = 99;
+
 /// Derives a base [`OutputName`] from a target's file name (§4.8 `add` step 3):
 /// strips leading `.`, replaces characters outside `[A-Za-z0-9_-]` (and any
 /// leading `_`) with `-`, collapses consecutive `-`, trims leading and trailing
@@ -50,12 +54,12 @@ pub(super) fn is_name_taken(manifest: &Manifest, name: &OutputName) -> bool {
 }
 
 /// Picks an unused output name derived from `base`, trying `base`, `base-2`,
-/// ..., `base-99`. Returns `None` if all 99 candidates are taken.
+/// ..., up to [`MAX_NAME_SUFFIX`]. Returns `None` if all of them are taken.
 pub(super) fn allocate_derived_name(manifest: &Manifest, base: &OutputName) -> Option<OutputName> {
     if !is_name_taken(manifest, base) {
         return Some(base.clone());
     }
-    for n in 2..=99u32 {
+    for n in 2..=MAX_NAME_SUFFIX {
         let candidate_str = format!("{}-{n}", base.as_str());
         if let Ok(candidate) = candidate_str.parse::<OutputName>()
             && !is_name_taken(manifest, &candidate)
@@ -82,7 +86,7 @@ pub(super) fn suffixed_file_name(file_name: &str, attempt: u32) -> String {
 }
 
 /// Builds the source-relative path `files/<target>` for a given attempt
-/// (`1..=99`), applying [`suffixed_file_name`] to the final component.
+/// (`1..=MAX_NAME_SUFFIX`), applying [`suffixed_file_name`] to the final component.
 pub(super) fn copy_rel_path(
     target: &HomePath,
     attempt: u32,
