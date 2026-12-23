@@ -1328,6 +1328,43 @@ fn applied_takeover_changed_afterwards_reports_the_backup() {
 }
 
 #[test]
+fn finished_item_that_rollback_cannot_restore_is_not_reverted() {
+    let fs = MemFs::new();
+    let l = layout();
+    fs.write_file(".b", b"original");
+    let lk = lock(&fs, &l);
+    let state = load_state(&fs, &l);
+    let d = DesiredContent::for_tests(b"desired", None);
+    let items = vec![
+        create_item(&fs, "a", ".a", &d),
+        update_item(&fs, "b", ".b", Disposition::Takeover, &d),
+        create_item(&fs, "c", ".c", &d),
+    ];
+    // All three are done; the recheck fails on `.a`, and `.b` changed too.
+    let script = SyncScript::new();
+    script.on(SyncPoint::BeforeRecheck, OpKind::StateCommit, None, || {
+        fs.write_file(".a", b"theirs");
+        fs.write_file(".b", b"theirs");
+    });
+    let plan = ApprovedPlan::for_tests(ApplyPlan::for_tests(items, state, false));
+    let store = StateStore::new(&fs, &l, &script);
+    let exec = Executor::new(&fs, &l, &script, &store);
+    let report = exec.execute(&lk, plan, started(), &mut Diagnostics::new());
+
+    assert_eq!(report.outcome(), ApplyOutcome::RollbackFailed);
+    assert_eq!(report.items[0].status, ItemStatus::Failed);
+    assert_eq!(report.items[1].status, ItemStatus::NotReverted);
+    assert_eq!(
+        report.items[1].backup,
+        Some(p(&format!("{BACKUPS}/{BATCH}/.b")))
+    );
+    assert_eq!(report.items[2].status, ItemStatus::Reverted);
+    assert_eq!(report.items[2].backup, None);
+    assert_eq!(fs.read(".b").as_deref(), Some(b"theirs".as_slice()));
+    assert_eq!(fs.kind(".c"), None);
+}
+
+#[test]
 fn applied_create_delete_set_mode_and_create_dir_changed_afterwards_are_listed() {
     let d = DesiredContent::for_tests(b"desired", None);
 
