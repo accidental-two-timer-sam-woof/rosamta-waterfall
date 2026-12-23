@@ -260,6 +260,59 @@ target = \"~/.other.lua\"
     );
 }
 
+/// Suffixes run up to `-99`; when that is taken too, `add` fails (§4.8, §5.4).
+#[test]
+fn add_tries_suffixes_up_to_99() {
+    let suffixed = |n: u32| match n {
+        1 => String::new(),
+        n => format!("-{n}"),
+    };
+    let add = |fs: &MemFs, diags: &mut Diagnostics| {
+        let layout = layout();
+        let host = linux_host(&[]);
+        let store = StateStore::new(fs, &layout, &NoSync);
+        let svc = ManifestService::new(fs, &host, &layout, &store, &NoSync);
+        let req = AddRequest {
+            target: PathBuf::from("/home/u/.vimrc"),
+            name: None,
+        };
+        svc.add(&lock(fs, &layout), req, diags)
+    };
+
+    for (taken, free) in [(98, true), (99, false)] {
+        // Output names `vimrc`, `vimrc-2`, ... are taken.
+        let fs = MemFs::new();
+        fs.write_file(".vimrc", b"hi");
+        let manifest: String = (1..=taken)
+            .map(|n| {
+                let s = suffixed(n);
+                format!("[outputs.vimrc{s}]\ncopy = \"files/x\"\ntarget = \"~/x{s}\"\n")
+            })
+            .collect();
+        fs.write_file(MANIFEST_PATH, manifest.as_bytes());
+        let mut diags = Diagnostics::new();
+        let res = add(&fs, &mut diags);
+        assert_eq!(res.ok().map(|r| r.output), free.then(|| name("vimrc-99")));
+        assert_eq!(diags.contains(codes::MANAGE_NAME_TAKEN), !free);
+
+        // Copy locations `files/.vimrc`, `files/.vimrc-2`, ... are taken.
+        let fs = MemFs::new();
+        fs.write_file(".vimrc", b"hi");
+        fs.write_file(MANIFEST_PATH, b"");
+        let copy = |n| format!(".local/share/rosamta/files/.vimrc{}", suffixed(n));
+        for n in 1..=taken {
+            fs.write_file(&copy(n), b"other");
+        }
+        let mut diags = Diagnostics::new();
+        let res = add(&fs, &mut diags);
+        assert_eq!(
+            res.ok().map(|r| r.changes[0].at.clone()),
+            free.then(|| p(&copy(99)))
+        );
+        assert_eq!(diags.contains(codes::MANAGE_COPY_LOCATION), !free);
+    }
+}
+
 #[test]
 fn add_retries_next_copy_name_when_occupied_concurrently() {
     let fs = MemFs::new();
