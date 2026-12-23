@@ -737,4 +737,206 @@ copy = \"4\"
         let diags = scan(text);
         assert_eq!(diags.len(), 2);
     }
+
+    /// The declaration lines of every reported output, one entry per output.
+    fn dup_lines(text: &str) -> Vec<Vec<u32>> {
+        scan(text)
+            .iter()
+            .map(|d| {
+                assert_eq!(d.code, codes::CONFIG_DUPLICATE);
+                let related = d.related.iter().map(|(l, _)| l);
+                d.primary
+                    .iter()
+                    .chain(related)
+                    .filter_map(|l| l.line)
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// `text` hides nothing after it and adds no declaration of its own.
+    fn assert_passed_over(text: &str) {
+        let full = format!("[outputs.z]\n{text}\n[outputs.z]\n");
+        let last = u32::try_from(full.lines().count()).unwrap();
+        assert_eq!(dup_lines(&full), [[1, last]], "{text}");
+    }
+
+    /// The scan ends at `text`: only what came before it is reported.
+    fn assert_stops_at(text: &str) {
+        let full =
+            format!("[outputs.y]\n[outputs.y]\n{text}\n[outputs.z]\nk = 1\n[outputs.z]\nk = 1\n");
+        assert_eq!(dup_lines(&full), [[1, 2]], "{text}");
+    }
+
+    #[test]
+    fn definition_rules_decide_what_is_a_duplicate() {
+        let cases: [(&str, &[&[u32]]); 19] = [
+            // Whole-value keys.
+            ("[outputs]\na = {}\na = {}", &[&[2, 3]]),
+            ("outputs.a = {}\noutputs.a = {}", &[&[1, 2]]),
+            // Dotted properties fill one output, but not one already defined.
+            ("[outputs]\na.copy = 1\na.target.linux = 2", &[]),
+            ("[outputs.a]\n[outputs]\na.copy = 1", &[&[1, 3]]),
+            ("outputs.a = {}\noutputs.a.copy = 1", &[&[1, 2]]),
+            ("outputs.a.copy = 1\noutputs.a = {}", &[&[1, 2]]),
+            // Subtables extend a table, but not a closed inline table.
+            ("[outputs.a]\n[outputs.a.target]", &[]),
+            ("outputs.a = {}\n[outputs.a.target]", &[&[1, 2]]),
+            // An implicit parent takes one explicit header, not a value.
+            ("[outputs.a.target]\n[outputs.a]\n[outputs.a]", &[&[2, 3]]),
+            ("[outputs.a.target]\n[outputs]\na = {}", &[&[1, 3]]),
+            // Keys inside an output are its properties.
+            ("[outputs.a]\ntarget.linux = 1\ntarget.macos = 2", &[]),
+            ("[outputs.a.target]\nlinux = 1\nlinux = 2", &[]),
+            // Repeated names outside `outputs` belong to the TOML parser.
+            ("[settings.a]\n[settings.a]", &[]),
+            ("settings.a = 1\nsettings.a = 2", &[]),
+            ("settings = { a = 1, a = 2 }", &[]),
+            ("[settings]\noutputs = { a = 1, a = 2 }", &[]),
+            ("[settings]\noutputs.a = 1\noutputs.a = 2", &[]),
+            ("outputs = 1\noutputs = 2", &[]),
+            ("[[outputs.a]]\n[[outputs.a]]", &[]),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(dup_lines(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn inline_outputs_table_declares_its_keys() {
+        let text = "\
+outputs = {
+  # a = {}
+  a = { copy = \"}\" }, # note
+  b.copy = 1, b.target = 2,
+  a = 1 ,
+}
+[outputs.b]
+";
+        assert_eq!(dup_lines(text), [[3, 5], [4, 7]]);
+
+        for text in [
+            "outputs = {}\n[outputs.a]\n[outputs.a]",
+            "outputs = { b = 1 }\n[outputs.a]\n[outputs.a]",
+        ] {
+            assert_eq!(dup_lines(text), [[2, 3]], "{text}");
+        }
+
+        for broken in ["b", "b 1", r#"b = "1" c = 2"#, ", b = 1"] {
+            let text =
+                format!("outputs = {{ a = 1, a = 2, {broken}\n}}\n[outputs.z]\n[outputs.z]\n");
+            assert_eq!(dup_lines(&text), [[1, 1]], "{text}");
+        }
+        assert_eq!(dup_lines("outputs = { a = 1, a = 2,"), [[1, 1]]);
+    }
+
+    #[test]
+    fn values_comments_and_other_tables_are_passed_over() {
+        for text in [
+            "",
+            "# [outputs.z]",
+            " \t# [outputs.z]\n\n \t",
+            "k = 1",
+            "k = 1 # [outputs.z]",
+            // Single-line strings.
+            "k = \"\"",
+            r#"k = "\"[outputs.z]" # c"#,
+            "k = ''",
+            r"k = '[outputs.z]\' # c",
+            // Multi-line strings: escapes, inner quotes, and quotes that touch
+            // the closing delimiter.
+            "k = \"\"\"\n[outputs.z]\n\"\"\"",
+            "k = \"\"\"\n\\\"\"\"\n[outputs.z]\n\"\"\"",
+            "k = \"\"\"\n\"\"\n[outputs.z]\n\"\"\"\"\"",
+            "k = \"\"\"\"\"\"",
+            "k = '''\n[outputs.z]\n'''",
+            "k = '''\n''\n[outputs.z]\n\\'''''",
+            "k = ''''''",
+            // Brackets inside strings, comments, and nested values.
+            "k = [\n  [1, 2], # ]\n  \"]\", ']',\n  \"\"\"\n]\n\"\"\",\n  '''\n]\n''',\n  3,\n]",
+            "k = { a = { b = 1 }, c = \"}\", d = '}' } # }",
+            "k = []",
+            // Other tables.
+            "[other]",
+            "[ other . \"z\" ] \t# note",
+            "[[other.z]]",
+            "[[other]] # note\nk = 1",
+        ] {
+            assert_passed_over(text);
+        }
+    }
+
+    #[test]
+    fn scan_stops_where_the_syntax_cannot_be_followed() {
+        for text in [
+            "[other",
+            "[[other]",
+            "[[other]\n",
+            "[[other",
+            "[other] junk",
+            "[]",
+            "[other.]",
+            "k",
+            "k 1",
+            "= 1",
+            "k =",
+            "k = # c",
+            "k = \"open",
+            "k = 'open",
+            // Closed only on the next line.
+            "k = \"open\n\"",
+            "k = 'open\n'",
+            "k = \"\"\"open",
+            "k = '''open",
+            "k = [1",
+            "k = [\"open]",
+            "k = ['open]",
+            "\"\"\"k\"\"\" = 1",
+            "'''k''' = 1",
+            r#""\q" = 1"#,
+            r#""\uD800" = 1"#,
+        ] {
+            assert_stops_at(text);
+        }
+    }
+
+    #[test]
+    fn file_may_end_right_after_a_declaration() {
+        for end in ["", " ", " # c", "\n# c", "\nk = 1"] {
+            let text = format!("[outputs.a]\n[outputs.a]{end}");
+            assert_eq!(dup_lines(&text), [[1, 2]], "{text}");
+        }
+    }
+
+    #[test]
+    fn names_are_compared_after_decoding() {
+        for (one, other) in [
+            (r#""x\"y""#, r#""x\u0022y""#),
+            (r#""x\\y""#, r#""x\u005Cy""#),
+            (r#""x\by""#, r#""x\u0008y""#),
+            (r#""x\fy""#, r#""x\u000Cy""#),
+            (r#""x\ny""#, r#""x\u000Ay""#),
+            (r#""x\ry""#, r#""x\u000Dy""#),
+            (r#""x\ty""#, r#""x\u0009y""#),
+            (r#""x\ey""#, r#""x\u001By""#),
+            (r#""x\x41y""#, "xAy"),
+            (r#""x\U00000041y""#, "'xAy'"),
+            (r#""x\u00e9y""#, "\"x\u{e9}y\""),
+            (r"'x\y'", r#""x\\y""#),
+            ("x-y_1", r#""x-y_1""#),
+        ] {
+            let text = format!("[outputs.{one}]\n[outputs.{other}]\n");
+            assert_eq!(dup_lines(&text), [[1, 2]], "{text}");
+        }
+        // A quoted dot stays inside the name.
+        assert!(scan("[outputs.\"a.b\"]\n[outputs.a.b]\n[outputs.a]\n").is_empty());
+    }
+
+    #[test]
+    fn locations_point_at_the_name() {
+        let diags = scan("[outputs.a]\n  [ outputs . \"a\" ]\n");
+        let d = diags.iter().next().unwrap();
+        assert_eq!(d.primary.as_ref().and_then(|l| l.column), Some(10));
+        assert_eq!(d.related[0].0.column, Some(15));
+    }
 }
