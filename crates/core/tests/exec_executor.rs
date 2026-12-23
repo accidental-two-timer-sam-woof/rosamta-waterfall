@@ -1115,6 +1115,41 @@ fn state_changed_before_commit_rolls_back_targets() {
 }
 
 #[test]
+fn state_file_that_appears_during_a_run_without_state_changes_is_an_error() {
+    let fs = MemFs::new();
+    let l = layout();
+    fs.write_file(".foreign", b"theirs");
+    let lk = lock(&fs, &l);
+    let state = load_state(&fs, &l);
+    assert_eq!(fs.kind(STATE), None);
+
+    // Nothing is recorded, so no commit follows to notice the new file.
+    let items = vec![
+        PlanItem::builder(name("f"), obs(&fs, ".foreign"))
+            .action(Action::Update)
+            .disposition(Disposition::Retain(RetainReason::Unmanaged(
+                EntryKind::Regular,
+            )))
+            .record(RecordChange::Keep)
+            .build(),
+    ];
+    let script = SyncScript::new();
+    script.on(SyncPoint::BeforeRecheck, OpKind::StateCommit, None, || {
+        fs.write_file_mode(STATE, b"{\"format\": 1, \"outputs\": []}\n", 0o600);
+    });
+    let plan = ApprovedPlan::for_tests(ApplyPlan::for_tests(items, state, false));
+    let store = StateStore::new(&fs, &l, &script);
+    let exec = Executor::new(&fs, &l, &script, &store);
+    let report = exec.execute(&lk, plan, started(), &mut Diagnostics::new());
+
+    let failure = report.failure.as_ref().unwrap();
+    assert_eq!(failure.item, None);
+    assert_eq!(failure.at, l.state_file());
+    assert_eq!(failure.kind, ExecErrorKind::StateChanged);
+    assert!(!script.was_reached(SyncPoint::BeforeCommit, OpKind::StateCommit));
+}
+
+#[test]
 fn state_changed_before_completion_rolls_back_targets_and_reports_state_not_restored() {
     let fs = MemFs::new();
     let l = layout();
