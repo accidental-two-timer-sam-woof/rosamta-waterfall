@@ -110,3 +110,35 @@ jobs:
           name: release
           path: release
           if-no-files-found: error
+
+  release:
+    name: Draft the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, package]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: Check that the tag matches the package version
+        run: |
+          if [ ! -e "release/rosamta-$TAG-x86_64-unknown-linux-musl.tar.gz" ]; then
+            echo "tag $TAG does not match the packages:"
+            ls release
+            exit 1
+          fi
+      # A person reviews the draft, writes the notes and publishes it.
+      - name: Create the draft
+        run: |
+          flags=()
+          # A SemVer pre-release has a hyphen, as in v0.1.0-rc.1.
+          if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$TAG" release/* --draft --verify-tag \
+            --title "rosamta $TAG" --notes '' "${flags[@]}"
