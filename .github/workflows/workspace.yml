@@ -89,3 +89,24 @@ jobs:
           name: rosamta-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/rosamta${{ runner.os == 'Windows' && '.exe' || '' }}
           if-no-files-found: error
+
+  package:
+    name: Package the executables
+    needs: dist
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rosamta-*
+          path: artifacts
+      - name: Pack the executables with their licenses
+        run: .github/scripts/package-release.sh artifacts release
+      - name: Save the packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release
+          if-no-files-found: error
