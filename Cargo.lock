@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "rosamta"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 dependencies = [
  "clap",
  "rosamta-core",
@@ -306,7 +306,7 @@ dependencies = [
 
 [[package]]
 name = "rosamta-core"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 dependencies = [
  "crc32fast",
  "minijinja",
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "rosamta-platform"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 dependencies = [
  "hostname",
  "libc",
@@ -333,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "rosamta-testkit"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 dependencies = [
  "rosamta-core",
 ]
